@@ -1177,10 +1177,14 @@ The machine starts as root only to give the volume to `guaca`, then runs
 and the image runs as an unprivileged user.
 
 **Updates.** There is no Docker socket on Fly, so `guaca-updater` cannot run
-there. `update` stops the machine (the host puts its work down), snapshots the
-volume, replaces the image by digest, starts the machine again (Fly leaves a
-stopped machine stopped when its config changes) and waits for `/health` to
-report the new build. `--force` does all of that for the image already running.
+there. `update` cordons the machine so Fly Proxy cannot wake it on a request,
+then stops it (the host puts its work down) and snapshots the volume. It checks
+that the machine is still stopped before replacing the image by digest. If
+the old image has started again, the update stops there and leaves it running.
+After starting the new image, `update` turns routing back on and waits for
+`/health` to report the new build. If the update exits early or is interrupted
+by a signal it can catch, it turns routing back on. `status` gives the recovery
+command if wake-ups are still off. `--force` also updates to the image already running.
 If the new build does not answer, the workspace the new build left is kept, the snapshot
 is restored into a new volume, and the previous image runs on that copy: an
 older build never runs on a volume a newer one may have migrated, which
