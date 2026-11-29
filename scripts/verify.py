@@ -47,18 +47,19 @@ from e2e.world import (EVIDENCE, GUACAD, GUACAD_CLOCK, ROOT, SCRATCH, STAND_IN_K
                        WEB, Failed, World, say)
 
 MANIFEST = ROOT / "src-tauri/Cargo.toml"
-BROWSER_START_SECONDS = 180
 
 
 def start_browser() -> float:
     began = time.monotonic()
     profile = SCRATCH / f"browser-start-{os.getpid()}"
-    browser = Browser(profile / "profile")
+    browser = None
     try:
-        browser.open("about:blank", within=BROWSER_START_SECONDS)
+        browser = Browser(profile / "profile")
+        browser.open("about:blank")
         browser.evaluate("document.readyState")
     finally:
-        browser.close()
+        if browser:
+            browser.close()
         shutil.rmtree(profile, ignore_errors=True)
     return round(time.monotonic() - began, 1)
 
