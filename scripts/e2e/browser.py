@@ -27,17 +27,20 @@ CLOCK = """(() => {
   if (globalThis.__verifyClock) return;
   const Real = Date;
   let shift = 0;
+  let fixed;
+  const now = () => fixed ?? Real.now() + shift;
   class Shifted extends Real {
     constructor(...args) {
-      if (args.length === 0) super(Real.now() + shift);
+      if (args.length === 0) super(now());
       else super(...args);
     }
     static now() {
-      return Real.now() + shift;
+      return now();
     }
   }
   globalThis.Date = Shifted;
-  globalThis.__verifyClock = (at) => {
+  globalThis.__verifyClock = (at, frozen) => {
+    fixed = frozen ? at : undefined;
     shift = at - Real.now();
   };
 })();"""
@@ -352,8 +355,8 @@ class Browser:
         self.send("Emulation.setDeviceMetricsOverride",
                   {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})
 
-    def clock(self, at_ms: int) -> None:
-        setting = f"{CLOCK}\nglobalThis.__verifyClock({at_ms});"
+    def clock(self, at_ms: int, *, frozen: bool = False) -> None:
+        setting = f"{CLOCK}\nglobalThis.__verifyClock({at_ms}, {json.dumps(frozen)});"
         if getattr(self, "_clock", None):
             self.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": self._clock})
         self._clock = self.send("Page.addScriptToEvaluateOnNewDocument", {"source": setting})["identifier"]

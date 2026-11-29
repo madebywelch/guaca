@@ -172,15 +172,15 @@ SETTINGS_CONTROLS = """
     const rect = document.querySelector(selector).getBoundingClientRect();
     return [Math.round(rect.left), Math.round(rect.right)];
   };
-  const gutter = (selector) => {
-    const node = document.querySelector(selector);
-    return node.offsetWidth - node.clientWidth - node.clientLeft -
-      parseFloat(getComputedStyle(node).borderRightWidth);
-  };
+  const scrollers = [...document.querySelectorAll('.settings__nav, .settings__pane')];
+  const gutters = scrollers.map(node => node.offsetWidth - node.clientWidth - node.clientLeft -
+    parseFloat(getComputedStyle(node).borderRightWidth));
   return {
     general: edges('#settings-tab-general'),
     yourName: edges('#settings-pane input[placeholder="Unnamed"]'),
-    gutters: [gutter('.settings__nav'), gutter('.settings__pane')],
+    gutters,
+    adjusted: scrollers.every((node, i) =>
+      parseFloat(getComputedStyle(node).getPropertyValue('--settings-gutter')) === gutters[i]),
   };
 })()
 """
