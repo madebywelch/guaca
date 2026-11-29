@@ -10,6 +10,7 @@ import signal
 import socket
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -522,7 +523,11 @@ class World:
         self.egress = Egress(self.evidence / "egress.jsonl")
         self.browser_egress = Egress(self.evidence / "browser-egress.jsonl")
         self.model = Model(self.evidence)
-        self.updater = Updater(self.scratch / "updater.sock", self.evidence) if updater else None
+        self._updater_dir = None
+        self.updater = None
+        if updater:
+            self._updater_dir = tempfile.TemporaryDirectory(prefix="guaca-updater-", dir="/tmp")
+            self.updater = Updater(Path(self._updater_dir.name) / "updater.sock", self.evidence)
         self.host = Host(self.scratch, self.evidence, self.egress,
                          binary or (GUACAD_CLOCK if clock_minute_ms else GUACAD), clock_minute_ms,
                          self.updater.path if self.updater else None)
@@ -586,6 +591,8 @@ class World:
         if log.exists():
             log.write_text(redact(log.read_text(errors="replace"), self.hidden))
         shutil.rmtree(self.scratch, ignore_errors=True)
+        if self._updater_dir:
+            self._updater_dir.cleanup()
 
 
     def check(self, step: str, holds: Any, observed: Any = None, detail: Any = None,

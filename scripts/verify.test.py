@@ -16,7 +16,7 @@ from pathlib import Path
 
 from e2e.browser import Browser, BrowserError, split_frames
 from e2e.scenarios import SCENARIOS, unproved
-from e2e.world import (UNSCRIPTED, Call, Egress, Failed, Model, Updater, call, held, redact, refuse, say,
+from e2e.world import (UNSCRIPTED, Call, Egress, Failed, Model, Updater, World, call, held, redact, refuse, say,
                        stream, until)
 
 
@@ -338,6 +338,18 @@ class Updating(unittest.TestCase):
             self.assertEqual(self.ask(updater.path, {"ask": "update", "version": "1"}), b"")
             self.assertEqual(len(updater.updates()), 1)
             updater.stop()
+
+    def test_a_world_with_long_scratch_paths_can_bind_and_remove_its_updater_socket(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with mock.patch("e2e.world.SCRATCH", root / ("long" * 32)):
+                world = World("update", 1, root / "evidence", updater=True)
+            try:
+                path = world.updater.path
+                self.assertEqual(self.ask(path, {"ask": "status"}), b"")
+            finally:
+                world.close()
+            self.assertFalse(path.parent.exists())
 
 
 class Leaving(unittest.TestCase):
