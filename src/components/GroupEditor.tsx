@@ -461,12 +461,12 @@ export function GroupEditor({ group, onClose, onSection }: Props) {
                     <span className="preset__url">
                       {capabilities.claudeProvider
                         ? "Runs the claude program, on whatever it is signed in to"
-                        : "Runs the claude program where you signed in, which is your own machine, so a server cannot offer it"}
+                        : "This host does not offer the claude program"}
                     </span>
                   </span>
                   {!capabilities.claudeProvider ? (
                     <span className="preset__state" data-ready="false">
-                      Not on a server
+                      Not on this host
                     </span>
                   ) : onClaude ? (
                     <span className="preset__state" data-ready="true">

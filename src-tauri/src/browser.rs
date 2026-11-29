@@ -14,6 +14,8 @@ const SETTLE_CLICK_MS: u32 = 1200;
 const SETTLE_SCROLL_MS: u32 = 600;
 
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(5);
+const WAKE_WITHIN: Duration = Duration::from_secs(45);
+const WAKE_EVERY: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
@@ -92,6 +94,9 @@ pub async fn local_state(
     if KernelClient::new(kernel_key).is_some() {
         return LocalState::Kernel;
     }
+    if local.wakes {
+        return LocalState::Ready;
+    }
     if local.ready().await {
         LocalState::Ready
     } else if wanted {
@@ -167,15 +172,34 @@ impl Backend {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Local {
     address: String,
+    wakes: bool,
 }
 
 impl Local {
     pub fn new(address: &str) -> Option<Self> {
         let address = address.trim();
-        (!address.is_empty()).then(|| Self { address: address.to_string() })
+        (!address.is_empty()).then(|| Self { address: address.to_string(), wakes: false })
+    }
+
+    pub fn wakes_on_demand(self) -> Self {
+        Self { wakes: true, ..self }
     }
 
     async fn endpoint(&self) -> Result<(String, String), BrowserError> {
+        let deadline = tokio::time::Instant::now() + WAKE_WITHIN;
+        loop {
+            match self.reach().await {
+                Err(BrowserError::SettingUp)
+                    if self.wakes && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(WAKE_EVERY).await;
+                }
+                reached => return reached,
+            }
+        }
+    }
+
+    async fn reach(&self) -> Result<(String, String), BrowserError> {
         let found =
             tokio::time::timeout(LOCAL_TIMEOUT, tokio::net::lookup_host(self.address.as_str()))
                 .await
@@ -731,25 +755,35 @@ mod tests {
         address: SocketAddr,
         state: Arc<Sidecar>,
         socket_host: Arc<Mutex<Option<String>>>,
+        knocks: Arc<AtomicUsize>,
     }
 
     impl FakeSidecar {
         async fn start() -> Self {
+            Self::start_hanging_up(0).await
+        }
+
+        async fn start_hanging_up(first: usize) -> Self {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
             let address = listener.local_addr().expect("an address");
             let state = Arc::new(Sidecar::default());
             let socket_host = Arc::new(Mutex::new(None::<String>));
-            let (served, hosted) = (state.clone(), socket_host.clone());
+            let knocks = Arc::new(AtomicUsize::new(0));
+            let (served, hosted, counted) = (state.clone(), socket_host.clone(), knocks.clone());
             tokio::spawn(async move {
                 loop {
                     let Ok((stream, _)) = listener.accept().await else { return };
+                    if counted.fetch_add(1, Ordering::SeqCst) < first {
+                        drop(stream);
+                        continue;
+                    }
                     let (state, hosted) = (served.clone(), hosted.clone());
                     tokio::spawn(
                         async move { serve_sidecar(stream, address, state, hosted).await },
                     );
                 }
             });
-            FakeSidecar { address, state, socket_host }
+            FakeSidecar { address, state, socket_host, knocks }
         }
 
         fn local(&self) -> Local {
@@ -913,6 +947,48 @@ mod tests {
             local_state(&"sk-kernel".into(), Some(&sidecar.local()), true).await,
             LocalState::Kernel
         );
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_sleeps_is_waited_for_while_it_wakes_rather_than_refused() {
+        let sidecar = FakeSidecar::start_hanging_up(3).await;
+        let (_dir, store, agent) = workspace();
+        let ensured = Backend::Local(sidecar.local().wakes_on_demand())
+            .ensure(&store, agent, 60, false)
+            .await
+            .expect("the browser answered once it had woken");
+        assert!(ensured.fresh, "{ensured:?}");
+        assert!(sidecar.knocks.load(Ordering::SeqCst) > 3);
+        assert_eq!(sidecar.state.contexts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_sleeps_is_not_woken_to_say_how_it_is() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let address = listener.local_addr().expect("an address");
+        let asleep = Local::new(&address.to_string()).expect("an address").wakes_on_demand();
+        let none = crate::secrets::Secret::from("");
+        assert_eq!(local_state(&none, Some(&asleep), true).await, LocalState::Ready);
+        assert_eq!(local_state(&none, Some(&asleep), false).await, LocalState::Ready);
+        let knocked = tokio::time::timeout(Duration::from_millis(300), listener.accept()).await;
+        assert!(knocked.is_err(), "asking its state opened a connection, which would wake it");
+    }
+
+    #[tokio::test]
+    async fn a_browser_beside_the_host_is_asked_once_and_not_waited_for() {
+        let sidecar = FakeSidecar::start_hanging_up(3).await;
+        let (_dir, store, agent) = workspace();
+        let err = Backend::Local(sidecar.local())
+            .ensure(&store, agent, 60, false)
+            .await
+            .expect_err("a browser that hangs up opens nothing");
+        assert!(matches!(err, BrowserError::SettingUp), "{err:?}");
+        assert_eq!(
+            sidecar.knocks.load(Ordering::SeqCst),
+            1,
+            "a browser beside the host is not retried"
+        );
+        assert_eq!(store.get_agent(agent).unwrap().unwrap().browser_id, None);
     }
 
     #[test]

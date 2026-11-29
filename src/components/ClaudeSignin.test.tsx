@@ -58,9 +58,11 @@ it("opens a browser link and submits the returned code", async () => {
   render(<ClaudeSignin />);
   fireEvent.click(await screen.findByRole("button", { name: "Sign in with Claude" }));
   expect(
-    (await screen.findByRole("link", { name: "https://example.com/login" })).getAttribute("href"),
+    (await screen.findByRole("link", { name: "Open the Claude sign-in page" })).getAttribute(
+      "href",
+    ),
   ).toBe("https://example.com/login");
-  fireEvent.change(screen.getByLabelText("Code from browser"), {
+  fireEvent.change(screen.getByLabelText("Code from Claude"), {
     target: { value: "secret-code" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Submit code" }));
@@ -72,12 +74,12 @@ it("does not expose errors and allows a fresh attempt after failure", async () =
   api.completeClaudeSignin.mockRejectedValue(new Error("secret-code"));
   const view = render(<ClaudeSignin />);
   fireEvent.click(await screen.findByRole("button", { name: "Sign in with Claude" }));
-  fireEvent.change(await screen.findByLabelText("Code from browser"), {
+  fireEvent.change(await screen.findByLabelText("Code from Claude"), {
     target: { value: "secret-code" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Submit code" }));
   expect((await screen.findByRole("alert")).textContent).not.toContain("secret-code");
-  expect(screen.queryByLabelText("Code from browser")).toBeNull();
+  expect(screen.queryByLabelText("Code from Claude")).toBeNull();
   expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   view.unmount();
   expect(api.cancelClaudeSignin).toHaveBeenCalledWith("session");
@@ -99,7 +101,7 @@ it("ignores a completion returned after cancellation", async () => {
   api.completeClaudeSignin.mockReturnValue(pending.promise);
   render(<ClaudeSignin />);
   fireEvent.click(await screen.findByRole("button", { name: "Sign in with Claude" }));
-  fireEvent.change(await screen.findByLabelText("Code from browser"), {
+  fireEvent.change(await screen.findByLabelText("Code from Claude"), {
     target: { value: "code" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Submit code" }));
@@ -123,7 +125,7 @@ it("submits a code only once before a render", async () => {
   api.completeClaudeSignin.mockReturnValue(deferred<{ signedIn: boolean }>().promise);
   render(<ClaudeSignin />);
   fireEvent.click(await screen.findByRole("button", { name: "Sign in with Claude" }));
-  fireEvent.change(await screen.findByLabelText("Code from browser"), {
+  fireEvent.change(await screen.findByLabelText("Code from Claude"), {
     target: { value: "code" },
   });
   const submit = screen.getByRole("button", { name: "Submit code" });
@@ -153,21 +155,24 @@ it("allows a fresh start after cancelling a pending start", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Sign in with Claude" }));
   fireEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
   fireEvent.click(screen.getByRole("button", { name: "Sign in with Claude" }));
-  await screen.findByRole("link", { name: "https://example.com/login" });
+  await screen.findByRole("link", { name: "Open the Claude sign-in page" });
   await act(async () => pending.resolve({ id: "late", url: "https://example.com/late" }));
   expect(api.cancelClaudeSignin).toHaveBeenCalledWith("late");
-  expect(screen.getByRole("link", { name: "https://example.com/login" })).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "Open the Claude sign-in page" }).getAttribute("href"),
+  ).toBe("https://example.com/login");
 });
 
 it("keeps the address and code input when the browser fails to open", async () => {
   openExternal.mockRejectedValue(new Error("private error"));
   render(<ClaudeSignin />);
   fireEvent.click(await screen.findByRole("button", { name: "Sign in with Claude" }));
-  fireEvent.click(await screen.findByRole("link", { name: "https://example.com/login" }));
+  fireEvent.click(await screen.findByRole("link", { name: "Open the Claude sign-in page" }));
   expect((await screen.findByRole("alert")).textContent).toBe(
-    "The browser didn't open. Copy the address above to continue.",
+    "The browser didn't open. Copy the address below to continue.",
   );
-  expect(screen.getByLabelText("Code from browser")).toBeTruthy();
+  expect(screen.getByText("https://example.com/login")).toBeTruthy();
+  expect(screen.getByLabelText("Code from Claude")).toBeTruthy();
   expect(api.cancelClaudeSignin).not.toHaveBeenCalled();
 });
 
@@ -180,6 +185,40 @@ it.each([
   api.beginClaudeSignin.mockRejectedValue(failure);
   render(<ClaudeSignin />);
   fireEvent.click(await screen.findByRole("button", { name: "Sign in with Claude" }));
-  expect((await screen.findByRole("alert")).textContent).toBe(expected);
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    `${expected} Press Try again to get a new sign-in page and code.`,
+  );
   expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+});
+
+it.each([
+  "Claude couldn't read that code; copy the full code.",
+  "Claude didn't accept that code. Each code works once, for the sign-in that showed it.",
+])("says what went wrong with a code and how to start again", async (message) => {
+  api.completeClaudeSignin.mockRejectedValue({ kind: "claudeSignin", message });
+  render(<ClaudeSignin />);
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in with Claude" }));
+  fireEvent.change(await screen.findByLabelText("Code from Claude"), {
+    target: { value: "abc#def" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Submit code" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    `${message} Press Try again to get a new sign-in page and code.`,
+  );
+  expect(screen.queryByLabelText("Code from Claude")).toBeNull();
+  expect(api.cancelClaudeSignin).toHaveBeenCalledWith("session");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByLabelText("Code from Claude");
+  expect(api.beginClaudeSignin).toHaveBeenCalledTimes(2);
+});
+
+it("tells someone who has never done it each step, in order", async () => {
+  render(<ClaudeSignin />);
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in with Claude" }));
+  const steps = (await screen.findAllByRole("listitem")).map((step) => step.textContent);
+  expect(steps).toEqual([
+    "Open the Claude sign-in page and sign in with the account that has your plan.",
+    "When you are done, Claude shows a code. Copy all of it.",
+    "Paste the code below and press Submit code.",
+  ]);
 });

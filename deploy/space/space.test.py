@@ -25,6 +25,8 @@ FLY_TOKEN = "fly-test-token-" + "9" * 24
 GOOD = "ghcr.io/madebywelch/guaca/guacad@sha256:" + "a" * 64
 NEWER = "ghcr.io/madebywelch/guaca/guacad@sha256:" + "b" * 64
 BROKEN = "ghcr.io/madebywelch/guaca/guacad@sha256:" + "d" * 64
+BROWSER = "registry.fly.io/test-space-browser@sha256:" + "e" * 64
+BROWSER_NEWER = "registry.fly.io/test-space-browser@sha256:" + "f" * 64
 BUILDS = {GOOD: ("0.5.1", "1111111"), NEWER: ("0.5.2", "2222222"), BROKEN: ("0.5.2", "3333333")}
 HEX64 = re.compile(r"(?<!sha256:)\b[0-9a-f]{64}\b")
 
@@ -121,6 +123,11 @@ class Fly:
                 return 202, None
             return 200, {"name": name, "organization": {"slug": app["org"]}, "status": "deployed"}
         if rest == ["ip_assignments"]:
+            if method == "POST" and body["type"] == "private_v6":
+                ip = {"ip": "fdaa:0:1:0:1::2", "shared": False, "egress": False,
+                      "network": {"name": body.get("network", ""), "org_slug": app["org"]}}
+                app["ips"].append(ip)
+                return 200, ip
             if method == "POST":
                 ip = {"ip": "66.241.125.1" if body["type"] == "shared_v4" else "2a09:8280:1::1",
                       "shared": body["type"] == "shared_v4", "egress": False}
@@ -225,7 +232,7 @@ class Fly:
     def volume(self, app: dict, vid: str) -> dict:
         volume = {k: v for k, v in app["volumes"][vid].items() if k not in ("snapshots", "from")}
         volume["attached_machine_id"] = next((m["id"] for m in app["machines"].values()
-                                              if m["config"]["mounts"][0]["volume"] == vid), None)
+                                              if (m["config"].get("mounts") or [{}])[0].get("volume") == vid), None)
         return volume
 
     def machine(self, app: dict, mid: str) -> dict:
@@ -290,6 +297,7 @@ class Run:
             "GUACA_MAIN_FEED": self.feed.as_uri(),
             "GUACA_MAIN_KEYS": str(self.keys),
             "GUACA_SPACE_WAIT": "4",
+            "GUACA_SPACE_BROWSER": BROWSER,
         })
         env.update(over)
         return {k: v for k, v in env.items() if v != ""}
@@ -371,6 +379,47 @@ def dry_runs(run: Run) -> None:
     check("the machine has the measured size and keeps the zone and the space marker",
           config["guest"]["memory_mb"] == 1024 and config["env"]["TZ"] == "America/New_York"
           and config["env"]["GUACA_SPACE"] == "1" and "GUACA_TOKEN" not in config["env"], config["env"])
+    check("the host is told where its browser is", config["env"].get("GUACA_BROWSER") == "dry-space-browser.flycast:9223",
+          config["env"])
+    browser_app = dry_body(text, f"POST {closed}/v1/apps")
+    apps = [dry_body("\n".join(text.splitlines()[n:]), f"POST {closed}/v1/apps")
+            for n, line in enumerate(text.splitlines()) if line == f"POST {closed}/v1/apps"]
+    check("the browser is an app of its own on the space's private network",
+          {"name": "dry-space-browser", "org_slug": "<the one organization the token reaches>",
+           "network": "dry-space-net"} in apps and browser_app["name"] == "dry-space", apps)
+    address = dry_body(text, f"POST {closed}/v1/apps/dry-space-browser/ip_assignments")
+    check("the browser gets a private address on the space's network and asks for no public one",
+          address == {"type": "private_v6", "network": "dry-space-net"}
+          and text.count(f"POST {closed}/v1/apps/dry-space-browser/ip_assignments") == 1, address)
+    machine = dry_body(text, f"POST {closed}/v1/apps/dry-space-browser/machines")["config"]
+    service = machine["services"][0]
+    check("the browser machine has no volume, the measured size, and the browser image pinned by digest",
+          "mounts" not in machine and machine["guest"] == {"cpu_kind": "shared", "cpus": 1, "memory_mb": 512}
+          and machine["init"] == {"swap_size_mb": 512}
+          and machine["image"] == BROWSER, machine)
+    check("Fly stops the browser when idle and starts it on a private request, with no TLS or HTTP in front",
+          service["autostop"] == "stop" and service["autostart"] is True and service["min_machines_running"] == 0
+          and service["ports"] == [{"port": 9223}] and service["internal_port"] == 9223 and "checks" not in service,
+          service)
+    check("the browser resolves names through public resolvers, not the private network's",
+          machine["dns"]["nameservers"] == ["1.1.1.1", "8.8.8.8"], machine.get("dns"))
+    alone = run("create", "dry-space", "--dry-run", "--no-browser", name="dry-space", FLY_API_TOKEN="",
+                FLY_API_HOSTNAME=closed)
+    alone_config = dry_body(alone.stdout, f"POST {closed}/v1/apps/dry-space/machines")["config"]
+    check("--no-browser makes no browser and tells the host of none", alone.returncode == 0
+          and "dry-space-browser" not in alone.stdout and "GUACA_BROWSER" not in alone_config["env"],
+          alone.stdout[-300:] + alone.stderr)
+    misplaced = run("update", "dry-space", "--dry-run", "--no-browser", name="dry-space", FLY_API_TOKEN="")
+    check("--no-browser is for create only", misplaced.returncode != 0 and "--no-browser is for create" in misplaced.stderr,
+          misplaced.stderr)
+    long_name = "a" * 56
+    too_long = run("create", long_name, "--dry-run", name=long_name, FLY_API_TOKEN="", FLY_API_HOSTNAME=closed)
+    check("a name too long for its browser app is refused before anything, and --no-browser is offered",
+          too_long.returncode != 0 and "--no-browser" in too_long.stderr, too_long.stderr)
+    tag = run("create", "dry-space", "--dry-run", name="dry-space", FLY_API_TOKEN="",
+              GUACA_SPACE_BROWSER="ghcr.io/madebywelch/guaca/browser:latest")
+    check("a browser image named by tag is refused", tag.returncode != 0 and "GUACA_SPACE_BROWSER" in tag.stderr,
+          tag.stderr)
     zoned = run("create", "dry-space", "--dry-run", "--tz", "Europe/Paris", "--region", "cdg", name="dry-space",
                 FLY_API_TOKEN="", FLY_API_HOSTNAME=closed)
     check("--tz and --region reach the machine", '"TZ": "Europe/Paris"' in zoned.stdout
@@ -418,7 +467,7 @@ def against_fly(run: Run) -> None:
     chosen = run("create", "test-space", FLY_ORG="work", GUACA_SPACE_WAIT="1")
     check("FLY_ORG picks one of them", chosen.returncode == 0 and fly.apps["test-space"]["org"] == "work",
           chosen.stdout + chosen.stderr)
-    del fly.apps["test-space"]
+    del fly.apps["test-space"], fly.apps["test-space-browser"]
     fly.orgs = ["personal"]
 
     fly.calls.clear()
@@ -430,6 +479,21 @@ def against_fly(run: Run) -> None:
           and len(app.get("volumes", {})) == 1 and len(app.get("machines", {})) == 1, out)
     check("the app is on a network of its own", app.get("network") == "test-space-net", app.get("network"))
     check("the app gets a shared IPv4 and an IPv6 address", len(app.get("ips", [])) == 2, app.get("ips"))
+    browser = fly.apps.get("test-space-browser", {})
+    check("create makes the browser app on the space's network, with one machine and no volume",
+          browser.get("network") == "test-space-net" and len(browser.get("machines", {})) == 1
+          and not browser.get("volumes"), browser.get("network"))
+    check("the browser app has one private address on the space's network and no public one",
+          [(ip["ip"][:4], ip["network"]["name"]) for ip in browser.get("ips", [])] == [("fdaa", "test-space-net")],
+          browser.get("ips"))
+    browser_machine = next(iter(browser["machines"].values()))
+    check("the browser machine runs the browser image and mounts nothing",
+          browser_machine["config"]["image"] == BROWSER and "mounts" not in browser_machine["config"])
+    host_machine = next(iter(app["machines"].values()))
+    check("the host is told where its browser is",
+          host_machine["config"]["env"].get("GUACA_BROWSER") == "test-space-browser.flycast:9223")
+    check("the browser holds no token and no secret", not browser.get("secrets")
+          and "GUACA_TOKEN" not in json.dumps(browser_machine["config"]))
     check("the token is strong and is a Fly secret, not machine config",
           re.fullmatch(r"[0-9a-f]{64}", token) is not None
           and token not in json.dumps([m["config"] for m in app["machines"].values()]), len(token))
@@ -448,6 +512,8 @@ def against_fly(run: Run) -> None:
           len(app["volumes"]) == 1 and len(app["machines"]) == 1, (app["volumes"].keys(), app["machines"].keys()))
     check("create again keeps the token", app["secrets"]["GUACA_TOKEN"] == token and app["secret_writes"] == 1)
     check("create again makes no second address", len(app["ips"]) == 2, app["ips"])
+    check("create again makes no second browser machine or address",
+          len(browser["machines"]) == 1 and len(browser["ips"]) == 1, (browser["machines"].keys(), browser["ips"]))
     check("create again prints no token", token not in out)
 
     code, said, screen = run.on_terminal("invite", "test-space")
@@ -461,6 +527,10 @@ def against_fly(run: Run) -> None:
           and "started" in out and "a" * 64 in out and "ok, Guaca 0.5.1 at 1111111" in out
           and "10 GB" in out and "% full" in out and "a wrong token is refused" in out
           and "own token admits a call" in out, out)
+    check("status shows the browser machine, its size, that it is private, and that the host knows of it",
+          f"Browser  {browser_machine['id']}" in out and "512 MB" in out
+          and "private only, at test-space-browser.flycast:9223, on test-space-net" in out
+          and "knows where its browser is" in out, out)
     check("status prints no token", token not in out + status.stderr)
 
     login = run.scratch / "flyctl-login"
@@ -499,7 +569,7 @@ def against_fly(run: Run) -> None:
           taken.returncode != 0 and "already exists in personal" in taken.stderr, taken.stderr)
 
     run.feed, _ = signed_feed(run.scratch, NEWER, "0.5.2", "2222222")
-    updated = run("update", "test-space")
+    updated = run("update", "test-space", GUACA_SPACE_BROWSER=BROWSER_NEWER)
     out = updated.stdout + updated.stderr
     machine = next(iter(app["machines"].values()))
     snapshots = next(iter(app["volumes"].values()))["snapshots"]
@@ -507,7 +577,11 @@ def against_fly(run: Run) -> None:
     check("update stops the machine, snapshots the volume and replaces the image",
           updated.returncode == 0 and machine["config"]["image"] == NEWER and len(snapshots) == 1 and stop, out)
     check("update keeps the machine, its volume and the rest of its config",
-          len(app["machines"]) == 1 and len(app["volumes"]) == 1 and machine["config"]["env"]["GUACA_SPACE"] == "1")
+          len(app["machines"]) == 1 and len(app["volumes"]) == 1 and machine["config"]["env"]["GUACA_SPACE"] == "1"
+          and machine["config"]["env"]["GUACA_BROWSER"] == "test-space-browser.flycast:9223")
+    check("update replaces the browser's image on the same browser machine, after the host answers",
+          len(browser["machines"]) == 1 and browser_machine["config"]["image"] == BROWSER_NEWER
+          and "now runs " + BROWSER_NEWER in out, out)
     order = [c["path"].rsplit("/", 1)[-1] for c in fly.calls if c["method"] == "POST" and "/test-space/" in c["path"]]
     check("the snapshot is taken after the stop and before the new image",
           order.index("stop") < order.index("snapshots") < order.index(machine["id"]), order)
@@ -516,6 +590,33 @@ def against_fly(run: Run) -> None:
     check("the new image is launched before requests are routed, and keeps the service settings from create",
           "uncordon" in order and order.index("start") < order.index("uncordon")
           and machine["config"]["services"] == services and not machine["cordoned"] and not machine["lease"], order)
+    fly.calls.clear()
+    browser_path = f"/v1/apps/test-space-browser/machines/{browser_machine['id']}"
+    host_path = f"/v1/apps/test-space/machines/{machine['id']}"
+    fly.refuse[("POST", browser_path)] = (422, "browser image not found")
+    failed_browser = run("update", "test-space", NEWER, "--force", GUACA_SPACE_EXPECT_BUILD="2222222")
+    fly.refuse.clear()
+    order = [(c["method"], c["path"]) for c in fly.calls]
+    check("a failed browser replacement leaves the updated host serving the expected build with no lease",
+          failed_browser.returncode != 0 and "browser image not found" in failed_browser.stderr
+          and machine["config"]["image"] == NEWER and machine["state"] == "started"
+          and machine["config"]["env"]["GUACA_BROWSER"] == "test-space-browser.flycast:9223"
+          and not machine["cordoned"] and not machine["lease"], failed_browser.stdout + failed_browser.stderr)
+    routing, health, release, refresh = (("POST", host_path + "/uncordon"), ("GET", "/space/test-space/health"),
+                                         ("DELETE", host_path + "/lease"), ("GET", "/v1/apps/test-space-browser"))
+    check("the host is routed, healthy and released before the browser update starts",
+          all(request in order for request in (routing, release, refresh))
+          and health in order[order.index(routing) + 1:order.index(release)]
+          and order.index(release) < order.index(refresh), order)
+    wrong_browser_build = run("update", "test-space", NEWER, GUACA_SPACE_EXPECT_BUILD="22222220")
+    check("a browser-only refresh still requires the expected host build when specified",
+          wrong_browser_build.returncode != 0 and "expected build" in wrong_browser_build.stderr
+          and browser_machine["config"]["image"] == BROWSER_NEWER, wrong_browser_build.stdout + wrong_browser_build.stderr)
+    browser_machine["config"]["init"] = {"swap_size_mb": 0}
+    resized = run("update", "test-space", GUACA_SPACE_BROWSER=BROWSER_NEWER)
+    check("update puts the browser's measured size back when only its config differs",
+          resized.returncode == 0 and browser_machine["config"]["init"] == {"swap_size_mb": 512}
+          and "now runs" in resized.stdout, resized.stdout + resized.stderr)
     same = run("update", "test-space")
     check("updating to what runs already changes nothing", same.returncode == 0 and "Nothing to do" in same.stdout,
           same.stdout + same.stderr)
@@ -644,6 +745,57 @@ def against_fly(run: Run) -> None:
     check("destroy deletes the app and says what went with it", gone.returncode == 0
           and "test-space" not in fly.apps and "the machine" in gone.stdout and "the volume" in gone.stdout
           and old_volume in gone.stdout, gone.stdout + gone.stderr)
+    check("destroy deletes the browser app with its machine", "test-space-browser" not in fly.apps
+          and browser_machine["id"] in gone.stdout, gone.stdout)
+
+    fly.calls.clear()
+    bare = run("create", "bare-space", "--no-browser", name="bare-space")
+    bare_app = fly.apps.get("bare-space", {})
+    bare_host = next(iter(bare_app.get("machines", {}).values()), {})
+    check("create --no-browser makes no browser app", bare.returncode == 0 and "bare-space-browser" not in fly.apps
+          and "GUACA_BROWSER" not in bare_host.get("config", {}).get("env", {}), bare.stdout + bare.stderr)
+    status = run("status", "bare-space", name="bare-space")
+    check("status of a space with no browser says so and how to add one",
+          "Browser  none" in status.stdout and "create bare-space" in status.stdout, status.stdout)
+    fly.calls.clear()
+    bare_update = run("update", "bare-space", GOOD, "--force", name="bare-space", GUACA_SPACE_EXPECT_BUILD="1111111")
+    check("update on a space without a browser preserves main's host-only update",
+          bare_update.returncode == 0 and "now runs" in bare_update.stdout and not bare_host["cordoned"]
+          and not bare_host["lease"] and "GUACA_BROWSER" not in bare_host["config"]["env"]
+          and not fly.app_calls("GET", "/bare-space-browser"), bare_update.stdout + bare_update.stderr)
+    volume_id = bare_host["config"]["mounts"][0]["volume"]
+    bare_snapshots = len(bare_app["volumes"][volume_id]["snapshots"])
+    added = run("create", "bare-space", name="bare-space")
+    out = added.stdout + added.stderr
+    now = next(iter(bare_app["machines"].values()))
+    posts = [c["path"] for c in fly.calls if c["method"] == "POST" and "/bare-space/" in c["path"]]
+    check("create on a space without a browser adds one, snapshots the volume first, and keeps the host and volume",
+          added.returncode == 0 and len(fly.apps.get("bare-space-browser", {}).get("machines", {})) == 1
+          and len(bare_app["machines"]) == 1 and now["id"] == bare_host["id"]
+          and now["config"]["mounts"][0]["volume"] == volume_id and len(bare_app["volumes"]) == 1
+          and len(bare_app["volumes"][volume_id]["snapshots"]) == bare_snapshots + 1
+          and now["config"]["env"].get("GUACA_BROWSER") == "bare-space-browser.flycast:9223", out)
+    check("the snapshot is taken before the host is told of its browser",
+          posts.index(f"/v1/apps/bare-space/volumes/{volume_id}/snapshots") < posts.index(f"/v1/apps/bare-space/machines/{now['id']}"),
+          posts)
+    check("adding the browser says the host restarts once", "restarts it once" in out, out)
+    again = run("create", "bare-space", name="bare-space")
+    check("create again on it changes nothing more", again.returncode == 0
+          and len(bare_app["volumes"][volume_id]["snapshots"]) == bare_snapshots + 1, again.stdout + again.stderr)
+    run("destroy", "bare-space", "--confirm", "bare-space", name="bare-space")
+    check("and destroy takes both apps", "bare-space" not in fly.apps and "bare-space-browser" not in fly.apps)
+
+    fly.apps["left-space-browser"] = {"org": "personal", "network": "left-space-net", "ips": [], "secrets": {},
+                                      "secret_writes": 0, "volumes": {}, "machines": {}}
+    left = run("destroy", "left-space", "--confirm", "left-space", name="left-space")
+    check("destroy removes a browser app its space left behind", left.returncode == 0
+          and "left-space-browser" not in fly.apps and "left behind" in left.stdout, left.stdout + left.stderr)
+
+    fly.foreign.add("their-browser-space-browser")
+    theirs = run("create", "their-browser-space")
+    check("a browser app name another organization owns is said to be taken, with --no-browser offered",
+          theirs.returncode != 0 and "taken on Fly by another organization" in theirs.stderr
+          and "--no-browser" in theirs.stderr, theirs.stderr)
 
 
 def help_lists_every_setting() -> None:

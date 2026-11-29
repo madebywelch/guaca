@@ -284,7 +284,11 @@ try {
   const size = async (width,height,mobile=true) => {
     await cdp("Emulation.setDeviceMetricsOverride", {width,height,deviceScaleFactor:1,mobile},session);
     await cdp("Emulation.setTouchEmulationEnabled", {enabled:mobile},session);
-    await delay(150);
+    await until(
+      () => evaluate(`visualViewport.width === ${width} && visualViewport.height === ${height}
+        && document.documentElement.style.getPropertyValue("--viewport-height") === "${height}px"`),
+      `the workspace follows the ${width}x${height} visual viewport`,
+    );
   };
   const shoot = async (name) => {
     if (!process.env.GUACA_BROWSER_SHOTS) return;

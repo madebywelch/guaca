@@ -123,6 +123,7 @@ pub async fn bind(settings: Settings) -> Result<Bound, String> {
 
     let runtime = booted.runtime;
     if let Some(local) = settings.browser.as_deref().and_then(crate::browser::Local::new) {
+        let local = if settings.space { local.wakes_on_demand() } else { local };
         runtime.set_local_browser(local);
     }
     let state = Arc::new(AppState {

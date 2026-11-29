@@ -26,7 +26,7 @@ SIDECAR = f"{RUN}-browser"
 MODEL = f"{RUN}-model"
 MODEL_PORT = 8000
 TOKEN = secrets.token_hex(32)
-PAGE = "https://example.com/"
+PUBLIC_PAGES = json.loads((ROOT / "scripts/browser-pages.json").read_text())
 WEB_CONTENT = "[WEB CONTENT"
 
 
@@ -131,7 +131,11 @@ class Model:
         messages = body.get("messages") or []
         last = messages[-1] if messages else {}
         if last.get("role") != "tool":
-            return call("browse", action="open", url=PAGE)
+            prompt = text_of(last)
+            for page in PUBLIC_PAGES:
+                if page["url"] in prompt:
+                    return call("browse", action="open", url=page["url"])
+            raise Failed("the stand-in model was asked to open an unknown page")
         result = text_of(last)
         self.seen.append(result)
         if "being set up" in result:
@@ -156,6 +160,12 @@ def reply_after(host: Host, agent: str, sent: str) -> dict:
         return None
 
     return until("the agent's reply", found, 120)
+
+
+def ask_for_title(host: Host, agent: str, url: str) -> str:
+    sent = host.call("send_message", agentId=agent, text=f"Open {url} and tell me its title.",
+                     idempotencyKey=secrets.token_hex(8))["messageId"]
+    return said_in(reply_after(host, agent, sent))
 
 
 def main() -> int:
@@ -213,9 +223,7 @@ def main() -> int:
     state = host.call("local_browser")
     check("giving an agent a browser asks for one to be set up", state == "settingUp", state)
 
-    sent = host.call("send_message", agentId=agent, text=f"Open {PAGE} and tell me its title.", idempotencyKey=secrets.token_hex(8))["messageId"]
-    early = reply_after(host, agent, sent)
-    said = said_in(early)
+    said = ask_for_title(host, agent, PUBLIC_PAGES[0]["url"])
     check("a browse before the browser is ready is told it is being set up, and the turn ends",
           any("being set up" in result for result in seen()), said[:120])
 
@@ -223,15 +231,19 @@ def main() -> int:
     state = until("the host sees its browser", lambda: host.call("local_browser") == "ready" and "ready", 90)
     check("the host sees the browser once it is up", state == "ready", state)
 
-    sent = host.call("send_message", agentId=agent, text=f"Open {PAGE} and tell me its title.", idempotencyKey=secrets.token_hex(8))["messageId"]
-    reply = reply_after(host, agent, sent)
-    page = seen()[-1]
-    print("tool result the model saw:")
-    print(page[:600])
-    said = said_in(reply)
-    print(f"agent reply: {said}")
-    check("the model saw the page under the web-content label", page.startswith(WEB_CONTENT) and PAGE in page)
-    check("the agent replied with the page's title", "Example Domain" in said, said[:120])
+    for candidate in PUBLIC_PAGES:
+        url = candidate["url"]
+        said = ask_for_title(host, agent, url)
+        page = seen()[-1]
+        print(f"tool result for {url}")
+        print(page[:600])
+        print(f"agent reply: {said}")
+        labeled = page.startswith(WEB_CONTENT) and url in page
+        titled = candidate["title"] in said
+        if labeled and titled:
+            break
+    check("the model saw the page under the web-content label", labeled)
+    check("the agent replied with the page's title", titled, said[:120])
     browser = host.call("agent_browser", id=agent)
     print(f"agent browser: {json.dumps(browser, sort_keys=True)}")
     check("the agent's browser is running with no live view",

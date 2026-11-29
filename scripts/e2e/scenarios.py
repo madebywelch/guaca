@@ -1,12 +1,16 @@
 
 from __future__ import annotations
 
+import base64
+import http.server
 import json
+import os
 import re
 import sqlite3
 import threading
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from . import look
@@ -544,11 +548,14 @@ def look_world(w: World) -> None:
 
 def look_surface(w: World, surface: str) -> None:
     ui = w.ui
+    previous_load = ui.evaluate("performance.timeOrigin")
     ui.evaluate("localStorage.setItem('guac.prefs', JSON.stringify({...JSON.parse("
                 "localStorage.getItem('guac.prefs') || '{}'), surface: '%s', look: 2})); location.reload()"
                 % surface)
-    w.wait(f"the page comes back {surface}", lambda: ui.evaluate(
-        "document.documentElement.dataset.surface") == surface and ui.find("button", "App settings"))
+    w.wait(f"the {surface} workspace reloads and catches up with its host", lambda: ui.evaluate(
+        f"performance.timeOrigin !== {previous_load} && "
+        f"document.documentElement.dataset.surface === {json.dumps(surface)} && "
+        "document.querySelector('.app:not([data-link=down])') !== null") and ui.find("button", "App settings"))
     ui.viewport(*look.FRAME)
 
 
@@ -732,6 +739,12 @@ def bars_hold(w: World, surface: str) -> tuple[list[str], dict[str, dict]]:
         look_surface(w, surface)
         for screen in LOOK_SCREENS:
             show(w, screen)
+            if screen == "the Groups sheet":
+                w.wait("the Groups sheet wordmark appears", lambda: ui.evaluate(
+                    "!!document.querySelector('.sheet .brand[data-named]')"))
+                w.wait("the Groups sheet wordmark folds away", lambda: ui.evaluate(
+                    "document.querySelector('.sheet .brand:not([data-named]) .brand__name')"
+                    "?.getBoundingClientRect().width === 0"))
             laid.setdefault(screen, {})[mode] = laid_out(w, screen)
             w.capture(f"{screen} in {surface}, {mode} scroll bars")
             dismiss(w)
@@ -758,13 +771,14 @@ def scenario_scrollbars(w: World) -> None:
     look_world(w)
     w.wait("the first answer is marked seen", lambda: w.host.scalar(
         "SELECT count(*) FROM outcomes WHERE seen_at IS NULL") == 0)
+    ui = w.ui
+    ui.clock(ui.evaluate("Date.now()"), frozen=True)
     faults, observed = bars_hold(w, "light")
     w.check("every screen in light lays out the same with classic scroll bars as with overlay ones",
             not faults, observed=observed, detail=faults or None, shot=False, stop=False)
     faults, observed = bars_hold(w, "dark")
     w.check("every screen in dark lays out the same with classic scroll bars as with overlay ones",
             not faults, observed=observed, detail=faults or None, shot=False, stop=False)
-    ui = w.ui
     ui.scrollbars(True)
     show(w, "Settings")
     ui.evaluate("""{
@@ -777,7 +791,8 @@ def scenario_scrollbars(w: World) -> None:
         ui.evaluate(f"""document.querySelectorAll('.settings__nav, .settings__pane')
           .forEach(node => node.style.scrollbarWidth = '{width}')""")
         laid_out(w, "the Settings controls")
-        measured.append(ui.evaluate(look.SETTINGS_CONTROLS))
+        measured.append(w.wait("Settings adjusts its padding to the native gutter",
+                               lambda: (controls := ui.evaluate(look.SETTINGS_CONTROLS))["adjusted"] and controls))
     overlay, classic = measured
     w.check("Settings keeps the General tab and Your name field in place with a native gutter",
             overlay["gutters"] == [0, 0] and classic["gutters"] == [17, 17]
@@ -2323,6 +2338,9 @@ def scenario_answer(w: World) -> None:
             [a["state"] for a in approvals(w)] == ["answered"] and "Early" in said(w, AGENT)[-1],
             observed={"approvals": [a["state"] for a in approvals(w)], "said": said(w, AGENT)[-1]})
 
+    w.wait("the reply is shown and the composer clears its question hint",
+           lambda: "Booked:" in (text := ui.text()) and f"to answer {AGENT}" not in text
+           and ui.evaluate(look.SETTLED))
     ui.click("combobox", f"Write to {AGENT}")
     w.wait("the composer has the focus again", lambda: ui.focused() == ("combobox", f"Write to {AGENT}"))
     ui.key("Tab")
@@ -3245,6 +3263,7 @@ class Scenario:
     claims: tuple[str, ...]
     minute_ms: int | None = None
     updater: bool = False
+    remote: bool = False
 
 
 def unproved(claims: tuple[str, ...], steps: list[dict]) -> list[str]:
@@ -4650,6 +4669,259 @@ def scenario_interfaces(w: World) -> None:
     no_unscripted(w)
 
 
+CHATGPT_CARD = "ChatGPT subscription Sign in with a plan that includes Codex. No API key needed."
+CLAUDE_CARD = "Claude subscription Use a Claude plan through the claude program on your Guaca host. No API key needed."
+USER_CODE = "WXYZ-1234"
+CHATGPT_SECRETS = ("chatgpt-access-e2e-never-shown", "chatgpt-refresh-e2e-never-shown",
+                   "chatgpt-verifier-e2e-never-shown", "chatgpt-authorization-e2e-never-shown")
+CLAUDE_PAGE = "https://claude.ai/oauth/authorize?z-e2e-stand-in"
+CLAUDE_CODE = "the-code-claude-showed#its-state"
+CLAUDE_CREDENTIAL = "claude-credential-e2e-only-the-program-holds"
+PLAN_SAYS = "Hello from your Claude plan."
+
+
+class Issuer:
+
+    def __init__(self) -> None:
+        self.entered = False
+        self.heard: list[str] = []
+        issuer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args: object) -> None:
+                pass
+
+            def answer(self, status: int, body: object) -> None:
+                data = (body if isinstance(body, str) else json.dumps(body)).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json" if not isinstance(body, str) else "text/plain")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers.get("content-length") or 0)).decode(errors="replace")
+                issuer.heard.append(f"{self.path} {self.headers.get('host')} {body}")
+                access, refresh, verifier, authorization = CHATGPT_SECRETS
+                if self.path == "/api/accounts/deviceauth/usercode":
+                    self.answer(200, {"device_auth_id": "device-e2e", "user_code": USER_CODE, "interval": "1"})
+                elif self.path == "/codex/device":
+                    issuer.entered = USER_CODE in body
+                    self.answer(200, "Return to your app.")
+                elif self.path == "/api/accounts/deviceauth/token":
+                    if not issuer.entered:
+                        self.answer(403, "not yet")
+                    else:
+                        self.answer(200, {"authorization_code": authorization, "code_challenge": "c",
+                                          "code_verifier": verifier})
+                elif self.path == "/oauth/token":
+                    claims = {"email": "owner@example.com", "https://api.openai.com/auth": {"chatgpt_plan_type": "pro"}}
+                    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+                    self.answer(200, {"access_token": access, "refresh_token": refresh,
+                                      "id_token": f"header.{payload}.signature"})
+                else:
+                    self.answer(404, "no")
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def enter(self, code: str) -> None:
+        request = urllib.request.Request(f"{self.base}/codex/device", data=f"user_code={code}".encode(), method="POST")
+        urllib.request.urlopen(request, timeout=5).read()
+
+
+def claude_stand_in(w: World) -> Path:
+    folder = w.scratch / "programs"
+    folder.mkdir(exist_ok=True)
+    answer = json.dumps({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn",
+                         "structured_output": {"say": PLAN_SAYS, "calls": []}})
+    program = folder / "claude"
+    program.write_text(f"""#!/bin/sh
+kept="$HOME/.claude/.credentials.json"
+if [ "$1" = --version ]; then echo '2.1.332 (Claude Code)'; exit 0; fi
+if [ "$1 $2" = 'auth status' ]; then
+  if [ -f "$kept" ]; then printf '%s' '{{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}}'
+  else printf '%s' '{{"loggedIn":false}}'; fi
+  exit 0
+fi
+if [ "$1 $2" = 'auth login' ]; then
+  printf 'Opening browser to sign in\\342\\200\\246\\nIf the browser didn'\\''t open, visit:\\n{CLAUDE_PAGE}\\nPaste code here if prompted > '
+  read code
+  if [ "$code" = '{CLAUDE_CODE}' ]; then mkdir -p "$HOME/.claude"; printf '%s' '{CLAUDE_CREDENTIAL}' > "$kept"; exit 0; fi
+  echo "Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code." >&2
+  exit 1
+fi
+cat > /dev/null
+printf '%s\\n' '{answer}'
+""")
+    os.chmod(program, 0o755)
+    return folder
+
+
+def reached_from_afar(w: World) -> None:
+    w.check("the page is reached at the host's network address, not loopback",
+            not w.host.address.startswith("127.") and w.ui.evaluate("location.hostname") == w.host.address,
+            observed={"loopback": w.host.address.startswith("127.")}, detail=w.host.origin)
+
+
+def without_the_token(w: World, calls: list[tuple[str, dict]]) -> dict[str, int]:
+    refused = {}
+    for name, args in calls:
+        for presented in ({}, {"authorization": "Bearer a-guess-at-the-token"}):
+            status, _ = w.host.post("/v1/call", {"name": name, "args": args}, presented)
+            refused[f"{name} {'guessed' if presented else 'bare'}"] = status
+    return refused
+
+
+def kept_out(w: World, secrets_: tuple[str, ...], settings: dict) -> dict[str, bool]:
+    events = json.dumps(w.events)
+    return {
+        "page": not any(x in w.ui.text() for x in secrets_),
+        "events": not any(x in events for x in secrets_),
+        "settings": not any(x in json.dumps(settings) for x in secrets_),
+        "log": not any(x in w.host.log_text() for x in secrets_),
+        "guaca.bot": not any("guaca.bot" in a or a.startswith(("GET /", "POST /")) for a in w.egress.attempts),
+    }
+
+
+def scenario_chatgptremote(w: World) -> None:
+    issuer = Issuer()
+    w.host.env["GUACA_CHATGPT_ISSUER"] = issuer.base
+    w.secrets.extend(CHATGPT_SECRETS)
+    w.start()
+    ui = w.ui
+    ui.viewport(*WINDOW)
+    reached_from_afar(w)
+    w.wait("the first visit offers a first task", lambda: ui.find("button", FIRST_TASK))
+    ui.click("button", FIRST_TASK)
+    ui.fill("textbox", "Your first brief", "Say hello.")
+    ui.click("button", "Continue")
+    w.wait("the Connect your AI step", lambda: ui.find("button", CHATGPT_CARD))
+    ui.click("button", CHATGPT_CARD)
+    ui.click("button", "Sign in with ChatGPT")
+    shown = w.wait("the page shows the code and where to enter it", lambda: USER_CODE in ui.text() and ui.text())
+    page = f"{issuer.base}/codex/device"
+    w.check("the page shows the one-time code, the provider's own address and a button that opens it",
+            f"Enter this code in your browser: {USER_CODE}" in shown and page in shown
+            and bool(ui.find("button", "Open sign-in page")),
+            observed={"code": USER_CODE in shown, "providerPage": page in shown,
+                      "button": bool(ui.find("button", "Open sign-in page"))}, shot=True)
+    refused = without_the_token(w, [("complete_subscription_signin", {"code": {
+        "verificationUrl": page, "userCode": USER_CODE, "deviceAuthId": "device-e2e", "intervalSecs": 2}}),
+        ("subscription_status", {}), ("begin_subscription_signin", {})])
+    w.check("a request without the host's token can neither finish nor read the sign-in",
+            set(refused.values()) == {401}, observed=refused)
+    issuer.enter(USER_CODE)
+    w.wait("the host finishes the sign-in once the code is entered elsewhere",
+           lambda: "Signed in as owner@example.com" in ui.text())
+    status = w.host.call("subscription_status")
+    w.check("the sign-in finishes on the host, which holds the plan",
+            status["signedIn"] and status["email"] == "owner@example.com",
+            observed={"signedIn": status["signedIn"], "email": status["email"]}, shot=True)
+    stored = (w.host.root / "config/subscription.json")
+    held = kept_out(w, CHATGPT_SECRETS, w.host.call("get_settings"))
+    held["storedOnHost"] = stored.exists() and CHATGPT_SECRETS[1] in stored.read_text()
+    held["providerNeverToldTheHost"] = not any(w.host.address in line for line in issuer.heard)
+    w.check("the plan's tokens stay in the host's store, out of the page, events, settings, log and guaca.bot",
+            all(held.values()), observed=held)
+    issuer.server.shutdown()
+
+
+def scenario_clauderemote(w: World) -> None:
+    w.host.env["PATH"] = str(claude_stand_in(w))
+    w.secrets.extend((CLAUDE_CREDENTIAL, CLAUDE_CODE))
+    w.start()
+    ui = w.ui
+    ui.viewport(*WINDOW)
+    reached_from_afar(w)
+    w.wait("the first visit offers a first task", lambda: ui.find("button", FIRST_TASK))
+    ui.click("button", FIRST_TASK)
+    ui.fill("textbox", "Your first brief", "Say hello.")
+    ui.click("button", "Continue")
+    w.wait("the Connect your AI step", lambda: ui.find("button", CLAUDE_CARD))
+    ui.click("button", CLAUDE_CARD)
+    w.wait("the Claude card offers its sign-in", lambda: ui.find("button", "Sign in with Claude"))
+    ui.click("button", "Sign in with Claude")
+    w.wait("the page shows the steps", lambda: ui.find("textbox", "Code from Claude"))
+    steps = ui.evaluate("[...document.querySelectorAll('.claude-signin__steps li')].map(li => li.innerText.trim())")
+    href = ui.evaluate("document.querySelector('.claude-signin__link').href")
+    w.check("the page says each step in order and links to Claude's own sign-in page, not the host",
+            steps == ["Open the Claude sign-in page and sign in with the account that has your plan.",
+                      "When you are done, Claude shows a code. Copy all of it.",
+                      "Paste the code below and press Submit code."] and href == CLAUDE_PAGE,
+            observed={"steps": steps, "providerPage": href == CLAUDE_PAGE}, shot=True)
+    refused = without_the_token(w, [("complete_claude_signin", {"id": "any", "code": CLAUDE_CODE}),
+                                    ("claude_signin_status", {}), ("begin_claude_signin", {})])
+    w.check("a request without the host's token can neither finish nor read the sign-in",
+            set(refused.values()) == {401}, observed=refused)
+    ui.fill("textbox", "Code from Claude", "an-old-code#from-before")
+    ui.click("button", "Submit code")
+    said_ = w.wait("a refused code is said", lambda: ui.evaluate(
+        "(() => { const a = document.querySelector('.claude-signin [role=alert]'); return a && a.innerText.trim(); })()"))
+    w.check("a code Claude refused is said in plain words, with how to try again",
+            said_ == ("Claude didn't accept that code. Each code works once, for the sign-in that showed it. "
+                      "Press Try again to get a new sign-in page and code.") and bool(ui.find("button", "Try again")),
+            observed=said_, shot=True)
+    ui.click("button", "Try again")
+    w.wait("a fresh sign-in starts", lambda: ui.find("textbox", "Code from Claude"))
+    ui.fill("textbox", "Code from Claude", CLAUDE_CODE)
+    ui.click("button", "Submit code")
+    w.wait("the host confirms the plan", lambda: "Signed in to Claude on this host." in ui.text())
+    w.check("the sign-in finishes on the host, which the program confirms",
+            w.host.call("claude_signin_status")["signedIn"], observed=True, shot=True)
+    ui.click("button", "Test and continue")
+    w.wait("the plan answers the test", lambda: ui.find("button", "Start task"))
+    ui.click("button", "Start task")
+    w.wait("the first agent answers its brief on the plan", lambda: PLAN_SAYS in conversation(w))
+    settings = w.host.call("get_settings")
+    w.check("the first agent's turn runs on the Claude plan",
+            settings["provider"] == "claude" and PLAN_SAYS in conversation(w),
+            observed={"provider": settings["provider"]}, shot=True)
+    held = kept_out(w, (CLAUDE_CREDENTIAL, CLAUDE_CODE), settings)
+    held["keptByTheProgram"] = (w.host.home / ".claude/.credentials.json").exists()
+    held["notInGuacaFiles"] = not any(CLAUDE_CREDENTIAL in p.read_text(errors="replace")
+                                      for p in w.host.root.rglob("*") if p.is_file() and p.suffix != ".db")
+    w.check("the credential stays with the program on the host, out of the page, events, settings, log and guaca.bot",
+            all(held.values()), observed=held)
+
+
+def scenario_plain_http(w: World) -> None:
+    follow_up = "What is two and two?"
+    hostname = "guaca.test"
+
+    def script(c: Call) -> Reply | None:
+        if c.last_user == "ping":
+            return say("pong")
+        if c.last_user.endswith("Say hello."):
+            return say(HELLO)
+        if c.last_user.endswith(follow_up):
+            return say("Four.")
+        return None
+
+    w.model.script = script
+    w.start(browser=False)
+    try:
+        ui = w.open_browser(hostname=hostname)
+        context = ui.evaluate(
+            "({host: location.hostname, protocol: location.protocol, secure: isSecureContext,"
+            " nativeUuid: typeof crypto.randomUUID})")
+        w.check("the page runs over plain HTTP at a non-loopback address",
+                context == {"host": hostname, "protocol": "http:", "secure": False, "nativeUuid": "undefined"},
+                observed=context)
+        first_run(w)
+        w.check("the first task opens a conversation and answers", HELLO in conversation(w), shot=True)
+        write(w, AGENT, follow_up)
+        w.wait("the follow-up gets an answer", lambda: "Four." in conversation(w))
+        settled(w, 2)
+        w.check("the conversation shows the follow-up and its answer",
+                all(text in conversation(w) for text in (follow_up, "Four.")), shot=True)
+        no_unscripted(w)
+    finally:
+        errors = w.page_errors + w.console_errors
+        w.check("the page has no uncaught or console errors", not errors, observed=errors, shot=bool(errors))
+
+
 SCENARIOS: dict[str, Scenario] = {
     "interfaces": Scenario(scenario_interfaces, "Connect a private Slack app from Settings, pair it by code and disconnect; "
                            "a token Slack refuses leaves the pane off and is never saved.",
@@ -4687,6 +4959,30 @@ SCENARIOS: dict[str, Scenario] = {
         "the sidebar's menu is named, takes focus to its first entry, moves by arrow key and gives focus back",
         "every model call was one the scenario scripted",
     )),
+    "chatgptremote": Scenario(scenario_chatgptremote, "On a host reached at its network address, a person picks the "
+                              "ChatGPT plan, is shown a one-time code and the provider's own page, enters the code "
+                              "elsewhere, and the host finishes the sign-in and keeps the tokens to itself; a "
+                              "request without the host's token can neither finish nor read it.",
+    (
+        "the page is reached at the host's network address, not loopback",
+        "the page shows the one-time code, the provider's own address and a button that opens it",
+        "a request without the host's token can neither finish nor read the sign-in",
+        "the sign-in finishes on the host, which holds the plan",
+        "the plan's tokens stay in the host's store, out of the page, events, settings, log and guaca.bot",
+    ), remote=True),
+    "clauderemote": Scenario(scenario_clauderemote, "On a host reached at its network address, a person picks the "
+                             "Claude plan, follows three plain steps to Claude's own page, pastes the right code, "
+                             "and the first agent answers on the plan; a refused code is said plainly with how to "
+                             "try again, and a request without the host's token can neither finish nor read it.",
+    (
+        "the page is reached at the host's network address, not loopback",
+        "the page says each step in order and links to Claude's own sign-in page, not the host",
+        "a request without the host's token can neither finish nor read the sign-in",
+        "a code Claude refused is said in plain words, with how to try again",
+        "the sign-in finishes on the host, which the program confirms",
+        "the first agent's turn runs on the Claude plan",
+        "the credential stays with the program on the host, out of the page, events, settings, log and guaca.bot",
+    ), remote=True),
     "phone": Scenario(scenario_phone, "On a 360, 390 and 430 pixel phone, in paper and ink, with a short and a long "
                       "agent name and none, one and several questions waiting, the foot row's items never overlap, "
                       "the agent's name stays readable, no keyboard hint is drawn and the strip stays reachable; "
@@ -5178,5 +5474,14 @@ SCENARIOS: dict[str, Scenario] = {
         "both answers finish their original runs",
         "after both runs settle, reload returns to the last conversation and its draft",
         "every model call was one the scenario scripted",
+    )),
+    "plain-http": Scenario(scenario_plain_http, "Start a first task and send a follow-up on a host over plain HTTP; "
+                           "any uncaught or console error fails the run.",
+    (
+        "the page runs over plain HTTP at a non-loopback address",
+        "the first task opens a conversation and answers",
+        "the conversation shows the follow-up and its answer",
+        "every model call was one the scenario scripted",
+        "the page has no uncaught or console errors",
     )),
 }

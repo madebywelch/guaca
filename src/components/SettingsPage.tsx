@@ -313,6 +313,8 @@ export function SettingsPage({ request, onSection, notices }: Props) {
   );
   const [busy, setBusy] = useState(false);
   const [macAccess, setMacAccess] = useState<NotificationAccess | null>(null);
+  const [notificationHelp, setNotificationHelp] = useState(false);
+  const insecureBrowser = !desktop && window.isSecureContext === false;
   const [attending, setAttending] = useState<keyof Attention | null>(null);
   const [pushUrl, setPushUrl] = useState("");
   const [pushToken, setPushToken] = useState("");
@@ -1035,7 +1037,7 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                       aria-current={provider === "claude"}
                       title={
                         !capabilities.claudeProvider
-                          ? "Runs the claude program where you signed in, which is your own machine, so a server cannot offer it."
+                          ? "This host does not offer the claude program, so a Claude plan cannot pay for turns here."
                           : claudeInstalled === false
                             ? "Runs the claude program, which is not installed on this host."
                             : "Runs the claude program, and uses whatever it is signed in to and set to."
@@ -1045,7 +1047,7 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                         <span className="preset__name">Claude subscription</span>
                         <span className="preset__url">
                           {!capabilities.claudeProvider
-                            ? "Only where you signed in"
+                            ? "Not offered by this host"
                             : claudeInstalled === false
                               ? "Install the claude program"
                               : "Runs the claude program"}
@@ -1053,7 +1055,7 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                       </span>
                       {!capabilities.claudeProvider ? (
                         <span className="preset__state" data-ready="false">
-                          Not on a server
+                          Not on this host
                         </span>
                       ) : claudeInstalled === false ? (
                         <span className="preset__state" data-ready="false">
@@ -1703,6 +1705,10 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                     type="button"
                     className="btn"
                     onClick={async () => {
+                      if (insecureBrowser) {
+                        setNotificationHelp(true);
+                        return;
+                      }
                       const { notifyOperator } = await import("../lib/ipc");
                       const sent = await notifyOperator("Guaca", TEST_NOTIFICATION);
                       const access = desktop
@@ -1740,12 +1746,17 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                   >
                     Send a test notification
                   </button>
-                  {!macAccess && (
+                  {notificationHelp ? (
+                    <p className="hint" role="status" style={{ marginTop: "0.4rem" }}>
+                      Browser notifications need HTTPS. Check For you for updates.
+                      {settings?.delivery && " You can also set up phone notifications below."}
+                    </p>
+                  ) : !insecureBrowser && !macAccess ? (
                     <p className="hint" style={{ marginTop: "0.4rem" }}>
                       The only way to find out whether this machine will show them.
                       {!desktop && " In a browser, this is also where it asks for permission."}
                     </p>
-                  )}
+                  ) : null}
                 </div>
 
                 {settings?.delivery && (

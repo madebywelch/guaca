@@ -912,3 +912,182 @@ async fn effort_resolves_from_app_group_and_agent_on_every_turn() {
         assert_eq!(body["model"], guac_lib::llm::codex::DEFAULT_MODEL);
     }
 }
+
+#[cfg(feature = "server")]
+mod reached_over_the_network {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use axum::extract::State;
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use axum::Router;
+    use base64::Engine;
+    use parking_lot::Mutex;
+    use serde_json::json;
+
+    use super::harness::{
+        drained, from_afar, space, space_events, IN_A_BROWSER, IN_THE_MAC_APP, SPACE_NAME,
+        SPACE_TOKEN,
+    };
+
+    const ACCESS: &str = "chatgpt-access-token-never-shown";
+    const REFRESH: &str = "chatgpt-refresh-token-never-shown";
+    const VERIFIER: &str = "chatgpt-verifier-never-shown";
+    const AUTHORIZATION: &str = "chatgpt-authorization-code-never-shown";
+
+    #[derive(Clone, Default)]
+    struct Issuer {
+        entered: Arc<AtomicBool>,
+        heard: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn id_token() -> String {
+        let claims = json!({
+            "email": "owner@example.com",
+            "https://api.openai.com/auth": { "chatgpt_plan_type": "pro" },
+        });
+        let payload =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes());
+        format!("header.{payload}.signature")
+    }
+
+    async fn serve(issuer: Issuer) -> String {
+        let app = Router::new()
+            .route(
+                "/api/accounts/deviceauth/usercode",
+                post(|State(issuer): State<Issuer>, body: String| async move {
+                    issuer.heard.lock().push(format!("usercode {body}"));
+                    axum::Json(json!({
+                        "device_auth_id": "device-1",
+                        "user_code": "WXYZ-1234",
+                        "interval": "1",
+                    }))
+                }),
+            )
+            .route(
+                "/codex/device",
+                post(|State(issuer): State<Issuer>, body: String| async move {
+                    if body.contains("WXYZ-1234") {
+                        issuer.entered.store(true, Ordering::SeqCst);
+                    }
+                    "Return to your app."
+                }),
+            )
+            .route(
+                "/api/accounts/deviceauth/token",
+                post(|State(issuer): State<Issuer>, body: String| async move {
+                    issuer.heard.lock().push(format!("poll {body}"));
+                    if !issuer.entered.load(Ordering::SeqCst) {
+                        return (axum::http::StatusCode::FORBIDDEN, "not yet").into_response();
+                    }
+                    axum::Json(json!({
+                        "authorization_code": AUTHORIZATION,
+                        "code_challenge": "challenge",
+                        "code_verifier": VERIFIER,
+                    }))
+                    .into_response()
+                }),
+            )
+            .route(
+                "/oauth/token",
+                post(|State(issuer): State<Issuer>, body: String| async move {
+                    issuer.heard.lock().push(format!("token {body}"));
+                    axum::Json(json!({
+                        "access_token": ACCESS,
+                        "refresh_token": REFRESH,
+                        "id_token": id_token(),
+                    }))
+                }),
+            )
+            .with_state(issuer);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn a_chatgpt_sign_in_finishes_on_a_host_reached_over_the_network() {
+        let issuer = Issuer::default();
+        let base = serve(issuer.clone()).await;
+        std::env::set_var("GUACA_CHATGPT_ISSUER", &base);
+        let (addr, dir) = space().await;
+        let mut events = space_events(addr).await;
+        let secrets = [ACCESS, REFRESH, VERIFIER, AUTHORIZATION];
+
+        for origin in [IN_A_BROWSER, IN_THE_MAC_APP] {
+            issuer.entered.store(false, Ordering::SeqCst);
+            let (status, begun) =
+                from_afar(addr, origin, Some(SPACE_TOKEN), "begin_subscription_signin", json!({}))
+                    .await;
+            assert_eq!(status, 200, "{origin}: {begun}");
+            let code = begun["ok"].clone();
+            assert_eq!(code["verificationUrl"], format!("{base}/codex/device"), "{origin}");
+            assert_eq!(code["userCode"], "WXYZ-1234", "{origin}");
+
+            for token in [None, Some("a-guess-at-the-token")] {
+                for (name, args) in [
+                    ("complete_subscription_signin", json!({ "code": code })),
+                    ("subscription_status", json!({})),
+                    ("begin_subscription_signin", json!({})),
+                ] {
+                    let (status, answer) = from_afar(addr, origin, token, name, args).await;
+                    assert_eq!(status, 401, "{origin} {name} without the token: {answer}");
+                }
+            }
+
+            let finishing = tokio::spawn(from_afar(
+                addr,
+                origin,
+                Some(SPACE_TOKEN),
+                "complete_subscription_signin",
+                json!({ "code": code }),
+            ));
+            reqwest::Client::new()
+                .post(format!("{base}/codex/device"))
+                .body("user_code=WXYZ-1234")
+                .send()
+                .await
+                .expect("the person enters the code on another machine");
+            let (status, done) = finishing.await.unwrap();
+            assert_eq!(status, 200, "{origin}: {done}");
+            assert_eq!(done["ok"]["signedIn"], true, "{origin}: {done}");
+            assert_eq!(done["ok"]["email"], "owner@example.com", "{origin}");
+
+            let stored = dir.path().join("config/subscription.json");
+            assert!(std::fs::read_to_string(&stored).unwrap().contains(REFRESH), "{origin}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&stored).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "{origin}");
+            }
+
+            let (_, settings) =
+                from_afar(addr, origin, Some(SPACE_TOKEN), "get_settings", json!({})).await;
+            let (_, signed_in) =
+                from_afar(addr, origin, Some(SPACE_TOKEN), "subscription_status", json!({})).await;
+            assert_eq!(signed_in["ok"]["signedIn"], true, "{origin}");
+            for answer in [&begun, &done, &settings, &signed_in] {
+                for secret in secrets {
+                    assert!(!answer.to_string().contains(secret), "{origin} answered {secret}");
+                }
+            }
+
+            let (status, _) =
+                from_afar(addr, origin, Some(SPACE_TOKEN), "sign_out_subscription", json!({}))
+                    .await;
+            assert_eq!(status, 200, "{origin}");
+        }
+
+        let seen = drained(&mut events);
+        for secret in secrets {
+            assert!(!seen.contains(secret), "an event carried {secret}");
+        }
+        let heard = issuer.heard.lock().join("\n");
+        assert!(heard.contains("token "), "the host exchanged the code itself");
+        assert!(!heard.contains(SPACE_NAME), "the provider was never told the host's address");
+        assert!(!heard.contains("guaca.bot"));
+    }
+}

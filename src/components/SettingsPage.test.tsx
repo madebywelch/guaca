@@ -1063,7 +1063,7 @@ describe("the provider presets", () => {
       expect(preset("Ollama").textContent).toContain("Not from a server");
       expect((preset("OpenRouter") as HTMLButtonElement).disabled).toBe(false);
 
-      expect(screen.getByText("Not on a server")).toBeTruthy();
+      expect(screen.getByText("Not on this host")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Use the Claude subscription" })).toBeNull();
     } finally {
       useStore.setState({
@@ -1459,7 +1459,9 @@ describe("the Claude subscription", () => {
     ).toBe(true);
     await act(async () => reject({ kind: "claudeSignin", message: "Claude sign-in timed out." }));
     expect(within(row()).getByRole("button", { name: "Try again" })).toBeTruthy();
-    expect(screen.getByRole("alert").textContent).toBe("Claude sign-in timed out.");
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Claude sign-in timed out. Press Try again to get a new sign-in page and code.",
+    );
     expect(
       row()
         .parentElement?.querySelector(".claude-signin__panel")
@@ -1472,11 +1474,11 @@ describe("the Claude subscription", () => {
     open();
     pane("Provider");
     fireEvent.click(await within(row()).findByRole("button", { name: "Sign in with Claude" }));
-    await screen.findByLabelText("Code from browser");
+    await screen.findByLabelText("Code from Claude");
     expect(
       row()
         .parentElement?.querySelector(".claude-signin__panel")
-        ?.contains(screen.getByLabelText("Code from browser")),
+        ?.contains(screen.getByLabelText("Code from Claude")),
     ).toBe(true);
     expect(
       (within(row()).getByRole("button", { name: "Signing in…" }) as HTMLButtonElement).disabled,
@@ -2143,6 +2145,23 @@ describe("sending to a phone", () => {
   };
   const withPush = (delivery: DeliverySettings) => stored({ attention: everything, delivery });
   const status = () => document.querySelector(".push-status");
+
+  it("points to For you and phone notifications on plain HTTP", () => {
+    platform.desktop = false;
+    vi.stubGlobal("isSecureContext", false);
+    try {
+      open(withPush(NONE));
+      pane("Notifications");
+      fireEvent.click(screen.getByRole("button", { name: "Send a test notification" }));
+
+      expect(screen.getByRole("status").textContent).toBe(
+        "Browser notifications need HTTPS. Check For you for updates. You can also set up phone notifications below.",
+      );
+      expect(notifyOperator).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("is not drawn for a Host older than it", () => {
     open(stored({ attention: everything }));

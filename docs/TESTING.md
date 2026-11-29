@@ -41,6 +41,12 @@ failure worth catching is that belief going stale.
 GUAC_SUBSCRIPTION_MODEL=gpt-6-sol ./scripts/subscription.sh  # the same, on a model the catalog just added
 ```
 
+Its `reached_over_the_network` test, and `a_claude_sign_in_finishes_on_a_host_reached_over_the_network`
+in `tests/claude.rs`, sign in to each plan through the daemon the way a space is
+called, behind a proxy, from a browser and from the Mac app. `GUACA_CHATGPT_ISSUER`
+points the daemon's ChatGPT sign-in at a stand-in, the way `GUACA_ACCOUNT_ORIGIN`
+does for the account; the `chatgptremote` scenario uses it too.
+
 `tests/subscription_catalog.rs` checks the authenticated model list, including
 hidden entries, priority, malformed responses, one refresh after a 401, and that
 no model is left out for needing a newer Codex CLI than the version Guaca names.

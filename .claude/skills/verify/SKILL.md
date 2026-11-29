@@ -119,6 +119,13 @@ A scenario is a function in `scripts/e2e/scenarios.py` taking a `World`
   matches nothing fails listing the names that are shown.
 - `w.check(step, holds, observed=..., detail=..., shot=True)`: one recorded step.
 
+A scenario declared with `remote=True` reaches the Host at this machine's own
+network address instead of loopback, the way a person reaches a space or a box,
+and fails if the machine has no such address. Chromium treats that origin as
+secure, as a space's https address is. `w.host.env` adds to the Host's
+environment before `start()`; a `PATH` there goes in front of the inherited one,
+which is how a stand-in program is put in place.
+
 A scenario declared with `updater=True` also gets `w.updater`, a stand-in for a
 box's updater on the Unix socket the Host reads from `GUACA_UPDATER_SOCKET`. Set
 `w.updater.script` to a function from the request (`{"ask": "status"}` or

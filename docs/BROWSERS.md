@@ -319,8 +319,9 @@ does nothing, which reads as a password manager that will not fill.
 ## With no Kernel key, a browser beside the host
 
 A host the Mac app starts is told where its browser is through `GUACA_BROWSER`,
-and only that host reports `localBrowser`: a box has no app beside it to start
-one, and `domain/deployment.rs` refuses with what to do instead. When a Kernel
+and so is a Guaca space on Fly, whose browser is a second Machine; only those
+hosts report `localBrowser`. A box has no app beside it to start one, and
+`domain/deployment.rs` refuses with what to do instead. When a Kernel
 key is set, Kernel wins and nothing here runs.
 
 The browser is never in `guacad`'s container, which holds the token, the keys
@@ -343,6 +344,13 @@ background and starts it. A `browse` that arrives first is told the browser is
 being set up and to try again shortly; it never holds the turn. Each agent gets
 a page in a browser context of its own, attached by target, and nothing in it
 outlives the container.
+
+A space's browser is started and stopped by Fly's proxy rather than by an app,
+so a space waits for it instead: `Local::wakes_on_demand` keeps trying while
+the Machine starts, and reports it ready without connecting, because a
+connection is what starts it. `HOSTING.md`, *A Guaca space on Fly*, has the
+rest, including the nftables rules the entrypoint writes where iptables has no
+`owner` match.
 
 The Chromium version is whatever Debian 13's security archive shipped when the
 image was built, so it is pinned by the image the app names in

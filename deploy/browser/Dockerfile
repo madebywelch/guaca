@@ -6,7 +6,7 @@ ARG GUACA_VERSION=""
 LABEL org.opencontainers.image.version=$GUACA_VERSION \
       org.opencontainers.image.revision=$GUACA_COMMIT
 RUN apt-get update \
- && apt-get install -y --no-install-recommends chromium iptables socat ca-certificates fonts-liberation \
+ && apt-get install -y --no-install-recommends chromium iptables nftables socat ca-certificates fonts-liberation \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home-dir /tmp/chromium --shell /usr/sbin/nologin chromium \
  && useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin relay \
