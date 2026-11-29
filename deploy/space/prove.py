@@ -3,7 +3,7 @@ from __future__ import annotations
 
 USAGE = """Run a guacad image the way deploy/space/space.sh configures a Fly Machine, and prove it works as a space.
 
-    IMAGE=guacad:abc1234 deploy/space/prove.py
+    IMAGE=guacad:abc1234 BROWSER_IMAGE=guaca-browser:abc1234 deploy/space/prove.py
 
 The machine config is read from `space.sh create --dry-run`, not restated: the
 same environment, entry point and user, memory and swap, volume path and port,
@@ -19,8 +19,10 @@ a Secure session cookie and a live event socket; the Mac app's calls and event
 socket from tauri://localhost are admitted with the token and refused without
 it; a first task finishes and is
 listed under For you; the token is never in the log; the Host panel says the
-space is updated for you and offers no update; there is no built-in browser,
-and an agent that tries one is told so and its turn ends; the token can be read
+space is updated for you and offers no update; the space's browser, run as
+`create` configures its Machine on a network holding only it and the host,
+gives an agent the page it asked for, cannot reach the host's port or volume,
+and answers nothing but the host; the token can be read
 and checked from inside the machine the way space.sh does it; and after the
 container is replaced on the same volume, as update does, the work is still
 there. Evidence goes to src-tauri/target/verify/evidence/space/.
@@ -36,6 +38,17 @@ no token in Fly's logs, and no reach to or from another app in the
 organization, tested with a throwaway app it destroys at once (--skip-probe
 leaves that out). It reads the
 machine's memory from Fly's metrics, and leaves the workspace as it found it.
+
+Then the space's browser (--no-browser leaves it out): one machine with no
+volume and only a private address, the host told where it is, a stopped
+browser started by the host's first request and how long that first page
+took, the host's port and volume and the browser's own debugging port out of
+the browser's reach, its firewall and sandbox up, no public name, no reach
+from another app, and Fly stopping it once idle (--idle-within SECONDS, default
+1200). --agent also has an agent read a page through it with a model scripted
+inside the host; it changes the workspace's model settings and hires an agent,
+so use it only on a throwaway space. --browser-only checks the browser and
+nothing else: no restart, no update, no change to the workspace.
 """
 
 import json
@@ -62,6 +75,8 @@ NAME = "space-proof"
 HOSTNAME = f"{NAME}.fly.dev"
 ORIGIN = f"https://{HOSTNAME}"
 STAND_IN = "ghcr.io/madebywelch/guaca/guacad@sha256:" + "0" * 64
+BROWSER_STAND_IN = "registry.fly.io/space-proof-browser@sha256:" + "0" * 64
+BROWSER_APP = f"{NAME}-browser"
 HEALTHY_WITHIN = 5
 CADDY = os.environ.get("CADDY_IMAGE", "caddy:2.10")
 RUN = f"guaca-space-proof-{os.getpid()}"
@@ -75,15 +90,16 @@ def docker(*args: str, check: bool = True, env: dict | None = None, stdin: str |
     return done.stdout.strip()
 
 
-def machine_config() -> dict:
+def machine_config(app: str = NAME) -> dict:
     done = subprocess.run(["bash", str(HERE / "space.sh"), "create", NAME, STAND_IN, "--dry-run"],
                           capture_output=True, text=True,
                           env={**{k: v for k, v in os.environ.items() if not k.startswith(("FLY_", "GUACA_"))},
-                               "FLY_API_HOSTNAME": "http://127.0.0.1:9"})
+                               "FLY_API_HOSTNAME": "http://127.0.0.1:9",
+                               "GUACA_SPACE_BROWSER": BROWSER_STAND_IN})
     if done.returncode:
         raise Failed(f"space.sh create --dry-run failed: {done.stderr.strip()}")
     lines = done.stdout.splitlines()
-    start = lines.index(f"POST http://127.0.0.1:9/v1/apps/{NAME}/machines") + 2
+    start = lines.index(f"POST http://127.0.0.1:9/v1/apps/{app}/machines") + 2
     end = next(n for n in range(start, len(lines)) if not lines[n].startswith("  "))
     return json.loads("\n".join(line[2:] for line in lines[start:end]))["config"]
 
@@ -172,6 +188,40 @@ class ModelDoor:
         copy(model, door)
 
 
+BROWSER_FLAGS = ["--init", "--read-only", "--tmpfs", "/tmp", "--tmpfs", "/run", "--cap-drop", "ALL",
+                 "--cap-add", "NET_ADMIN", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "SETPCAP",
+                 "--cap-add", "CHOWN", "--security-opt", "no-new-privileges",
+                 "--security-opt", f"seccomp={REPO / 'deploy/browser/seccomp.json'}", "--pids-limit", "512"]
+REFUSED = ("net::ERR_CONNECTION_REFUSED", "net::ERR_ADDRESS_UNREACHABLE", "net::ERR_NETWORK_ACCESS_DENIED",
+           "net::ERR_BLOCKED_BY_ADMINISTRATOR", "net::ERR_NAME_NOT_RESOLVED")
+
+
+class SpaceBrowser:
+
+    def __init__(self, image: str, config: dict, address: str) -> None:
+        self.image = image
+        self.config = config
+        self.name, self.port = address.rsplit(":", 1)
+        self.container = f"{RUN}-browser"
+        self.network = f"{RUN}-browser-net"
+        self.ip = ""
+
+    def start(self) -> None:
+        memory = self.config["guest"]["memory_mb"]
+        swap = self.config.get("init", {}).get("swap_size_mb", 0)
+        docker("network", "create", self.network)
+        docker("run", "-d", "--name", self.container, "--network", self.network, "--network-alias", self.name,
+               "--memory", f"{memory}m", "--memory-swap", f"{memory + swap}m", "--cpus", str(self.config["guest"]["cpus"]),
+               "--stop-signal", self.config["stop_config"]["signal"], *BROWSER_FLAGS, self.image)
+        self.ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", self.container)
+
+    def answers_from(self, container: str) -> bool:
+        probe = (f"import urllib.request; urllib.request.urlopen('http://{self.ip}:{self.port}/json/version', "
+                 "timeout=5); print('open')")
+        done = subprocess.run(["docker", "exec", container, "python3", "-c", probe], capture_output=True, text=True)
+        return done.stdout.strip() == "open"
+
+
 class SpaceHost:
 
     def __init__(self, image: str, config: dict, evidence: Path) -> None:
@@ -186,6 +236,7 @@ class SpaceHost:
         self.starts = 0
         self.healthy_after = 0.0
         self.origin_direct = ""
+        self.browser_network = ""
 
     @property
     def origin(self) -> str:
@@ -218,6 +269,8 @@ class SpaceHost:
         self.starts += 1
         began = time.monotonic()
         docker(*self.run_args(), env={**os.environ, "GUACA_TOKEN": self.token})
+        if self.browser_network:
+            docker("network", "connect", self.browser_network, self.container)
         port = self.config["services"][0]["internal_port"]
         self.port = int(docker("port", self.container, f"{port}/tcp").splitlines()[0].rsplit(":", 1)[1])
         self.origin_direct = f"http://127.0.0.1:{self.port}"
@@ -286,9 +339,11 @@ class SpaceHost:
 
 class SpaceWorld(World):
 
-    def __init__(self, image: str, config: dict) -> None:
+    def __init__(self, image: str, config: dict, browser_image: str, browser_config: dict) -> None:
         super().__init__("space", 1, EVIDENCE)
         self.host = SpaceHost(image, config, self.evidence)
+        self.space_browser = SpaceBrowser(browser_image, browser_config, config["env"]["GUACA_BROWSER"])
+        self.host.browser_network = self.space_browser.network
         self.door = ModelDoor(self.model.base, self.host.network)
         self.front = 0
 
@@ -375,6 +430,7 @@ def prove(world: SpaceWorld, config: dict) -> None:
            "caddy", "reverse-proxy", "--from", ORIGIN, "--to", "guacad:8787", "--internal-certs")
     world.front = int(docker("port", f"{RUN}-front", "443/tcp").splitlines()[0].rsplit(":", 1)[1])
     w.model.base = world.door.open(host.image)
+    world.space_browser.start()
 
     scenario_firstplan(w)
 
@@ -432,37 +488,7 @@ def prove(world: SpaceWorld, config: dict) -> None:
             not w.ui.find("button", "Back up and update host") and not w.ui.find("button", "View update instructions"),
             observed=w.ui.names("button")[:40], shot=True)
 
-    capabilities = host.call("capabilities")
-    w.check("the space offers no browser of its own", capabilities.get("localBrowser") is False,
-            observed=capabilities)
-    agent = host.scalar("SELECT id FROM agents WHERE name = ?", "Product Manager")
-    try:
-        host.call("give_agent_browser", id=agent)
-        given = "given"
-    except Failed as error:
-        given = str(error)
-    seen: list[str] = []
-
-    def script(c):
-        if c.last_user == "ping":
-            return say("pong")
-        if c.last.get("role") == "tool":
-            seen.append(c.tool_results()[-1] if c.tool_results() else "")
-            return say("I could not open a browser here.")
-        if "Open the page" in c.last_user:
-            return call("browse", action="open", url=SCRIPTED_PAGE)
-        return None
-
-    w.model.script = script
-    began = time.monotonic()
-    host.call("send_message", agentId=agent, text=f"Open the page {SCRIPTED_PAGE} and tell me its title.",
-              idempotencyKey=secrets.token_hex(8))
-    settled(w, 2, "the turn that asked for a browser settles")
-    took = time.monotonic() - began
-    tool_said = seen[-1] if seen else ""
-    w.check("an agent that asks for a browser is told in plain words there is none, and its turn ends promptly",
-            ("no browser" in tool_said or "Kernel" in tool_said or "browser" in given.lower()) and took < 30,
-            observed={"giveBrowser": given[:200], "toolResult": tool_said[:300], "seconds": round(took, 1)})
+    the_browser(w)
 
     as_guaca = ["setpriv", "--reuid=guaca", "--regid=guaca", "--init-groups", "/bin/sh", "-c"]
     exec_token = docker("exec", host.container, *as_guaca, shell_snippet("TOKEN_FROM_HOST"))
@@ -487,6 +513,72 @@ def prove(world: SpaceWorld, config: dict) -> None:
     w.check("the replaced container's log has no token either", host.token not in host.logs())
 
 
+def the_browser(w: SpaceWorld) -> None:
+    host = w.host
+    browser = w.space_browser
+    capabilities = host.call("capabilities")
+    w.check("the space offers a browser of its own", capabilities.get("localBrowser") is True, observed=capabilities)
+    agent = host.scalar("SELECT id FROM agents WHERE name = ?", "Product Manager")
+    host.call("give_agent_browser", id=agent)
+    seen: list[str] = []
+
+    def script(c):
+        if c.last.get("role") == "tool":
+            seen.append(c.tool_results()[-1] if c.tool_results() else "")
+            return say("I read the page.")
+        if "Open the page" in c.last_user:
+            return call("browse", action="open", url=SCRIPTED_PAGE)
+        return None
+
+    w.model.script = script
+    began = time.monotonic()
+    host.call("send_message", agentId=agent, text=f"Open the page {SCRIPTED_PAGE} and tell me its title.",
+              idempotencyKey=secrets.token_hex(8))
+    settled(w, 2, "the turn that reads a page settles")
+    tool_said = seen[-1] if seen else ""
+    held = host.scalar("SELECT browser_id FROM agents WHERE id = ?", agent)
+    w.check("an agent asked to read a page gets it through the space's own browser",
+            "Example Domain" in tool_said and bool(held),
+            observed={"toolResult": tool_said[:300], "page": held, "seconds": round(time.monotonic() - began, 1)})
+
+    docker("cp", str(REPO / "scripts/browser-isolation.mjs"), f"{host.container}:/tmp/browser-isolation.mjs")
+    cdp = f"http://{browser.ip}:{browser.port}"
+
+    def visit(url: str) -> dict:
+        said = docker("exec", host.container, "node", "/tmp/browser-isolation.mjs", "visit", cdp, url, check=False)
+        try:
+            return json.loads(said.splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"failed": said[-200:]}
+
+    host_ips = json.loads(docker("inspect", "-f", "{{json .NetworkSettings.Networks}}", host.container))
+    tried = {url: visit(url).get("error", "loaded") for url in
+             [f"http://{n['IPAddress']}:{host.config['services'][0]['internal_port']}/health" for n in host_ips.values()]
+             + [f"http://guacad:{host.config['services'][0]['internal_port']}/health"]}
+    w.check("the browser cannot reach the host's port, by any of its addresses or its name",
+            all(error in REFUSED for error in tried.values()), observed=tried)
+    mounts = docker("inspect", "-f", "{{len .Mounts}}", browser.container)
+    data = docker("exec", browser.container, "sh", "-c", f"test -e {host.config['mounts'][0]['path']} && echo yes || echo no")
+    as_file = visit(f"file://{host.config['mounts'][0]['path']}/").get("error", "loaded")
+    w.check("the browser cannot reach the host's volume: it mounts none and file:// is refused",
+            mounts == "0" and data == "no" and as_file in REFUSED,
+            observed={"mounts": mounts, "dataPathExists": data, "file": as_file})
+    published = docker("inspect", "-f", "{{json .HostConfig.PortBindings}}", browser.container)
+    stranger = f"{RUN}-stranger"
+    docker("run", "-d", "--name", stranger, "--network", host.network, "--entrypoint", "sleep", host.image, "300")
+    try:
+        reach = {"host": browser.answers_from(host.container), "modelDoor": browser.answers_from(w.door.container),
+                 "anotherContainerOnTheSpaceNetwork": browser.answers_from(stranger)}
+    finally:
+        docker("rm", "-f", stranger, check=False)
+    front = subprocess.run(["docker", "exec", f"{RUN}-front", "wget", "-q", "-T", "5", "-O", "-",
+                            f"http://{browser.ip}:{browser.port}/json/version"], capture_output=True, text=True)
+    reach["front"] = front.returncode == 0
+    w.check("nothing but the host can reach the browser, and it publishes no port",
+            reach == {"host": True, "modelDoor": False, "anotherContainerOnTheSpaceNetwork": False, "front": False}
+            and published in ("{}", "null"), observed={**reach, "published": published})
+
+
 def shell_snippet(name: str) -> str:
     text = (HERE / "space.sh").read_text()
     line = next(line for line in text.splitlines() if line.startswith(f"{name}="))
@@ -494,10 +586,11 @@ def shell_snippet(name: str) -> str:
 
 
 def cleanup(world: SpaceWorld | None) -> None:
-    for name in (f"{RUN}-guacad", f"{RUN}-front", f"{RUN}-model"):
+    for name in (f"{RUN}-guacad", f"{RUN}-front", f"{RUN}-model", f"{RUN}-browser", f"{RUN}-stranger"):
         docker("rm", "-f", "-v", name, check=False)
     docker("volume", "rm", "-f", f"{RUN}-data", check=False)
     docker("network", "rm", f"{RUN}-net", check=False)
+    docker("network", "rm", f"{RUN}-browser-net", check=False)
 
 
 LIVE_MARK_DIR = "/var/lib/guaca"
@@ -529,6 +622,7 @@ class LiveFly:
             raise Failed("Set FLY_API_TOKEN to a token for the space's organization, or log in with 'fly auth login'.")
         self.auth = token if token.startswith("FlyV1 ") else f"Bearer {token}"
         self.secrets = [token, *token.removeprefix("FlyV1 ").split(",")]
+        self.org = ""
 
     def request(self, method: str, url: str, body: object = None, timeout: float = 60) -> tuple[int, object]:
         import urllib.error
@@ -559,10 +653,112 @@ class LiveFly:
     def machines(self, app: str | None = None) -> list[dict]:
         return [m for m in self.ok("GET", f"/v1/apps/{app or self.app}/machines") if m.get("state") != "destroyed"]
 
-    def exec(self, machine: str, command: list[str], app: str | None = None) -> str:
+    def exec(self, machine: str, command: list[str], app: str | None = None, within: int = 30) -> str:
         answer = self.ok("POST", f"/v1/apps/{app or self.app}/machines/{machine}/exec",
-                         {"command": command, "timeout": 30}, timeout=60)
+                         {"command": command, "timeout": within}, timeout=within + 30)
         return (answer.get("stdout") or "").strip()
+
+
+DRIVE = r"""
+const [base, url] = process.argv.slice(2);
+const began = Date.now();
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+(async () => {
+  let version = null;
+  while (!version && Date.now() - began < 45000) {
+    try {
+      const answer = await fetch(base + "/json/version", { signal: AbortSignal.timeout(10000) });
+      if (answer.ok) version = await answer.json();
+    } catch {}
+    if (!version) await pause(500);
+  }
+  if (!version) return { failed: "the browser did not answer within 45 s" };
+  const out = { answeredMs: Date.now() - began };
+  const socket = new WebSocket(version.webSocketDebuggerUrl);
+  await new Promise((done, fail) => { socket.onopen = done; socket.onerror = () => fail(new Error("the socket would not open")); });
+  let next = 0;
+  const waiting = new Map();
+  const events = [];
+  socket.onmessage = (message) => {
+    const data = JSON.parse(message.data);
+    if (data.id && waiting.has(data.id)) { waiting.get(data.id)(data); waiting.delete(data.id); } else events.push(data);
+  };
+  const call = (method, params = {}, sessionId) => new Promise((done) => {
+    const id = ++next;
+    waiting.set(id, done);
+    socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+  });
+  const { browserContextId } = (await call("Target.createBrowserContext")).result;
+  const { targetId } = (await call("Target.createTarget", { url: "about:blank", browserContextId })).result;
+  const { sessionId } = (await call("Target.attachToTarget", { targetId, flatten: true })).result;
+  await call("Page.enable", {}, sessionId);
+  const navigated = await call("Page.navigate", { url }, sessionId);
+  if (navigated.result && navigated.result.errorText) {
+    out.error = navigated.result.errorText;
+  } else {
+    const loading = Date.now();
+    while (!events.some((e) => e.method === "Page.loadEventFired") && Date.now() - loading < 20000) await pause(100);
+    out.title = (await call("Runtime.evaluate", { expression: "document.title", returnByValue: true }, sessionId)).result.result.value;
+  }
+  out.pageMs = Date.now() - began;
+  await call("Target.disposeBrowserContext", { browserContextId });
+  socket.close();
+  return out;
+})().then((out) => { console.log(JSON.stringify(out)); process.exit(0); },
+         (error) => { console.log(JSON.stringify({ failed: String(error) })); process.exit(0); });
+"""
+MODEL = r"""
+import json, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+PORT, LOG, URL = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+USAGE = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *_):
+        pass
+    def whole(self, body):
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        self.whole({"object": "list", "data": [{"id": "verify/stand-in", "object": "model"}]})
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        last = (body.get("messages") or [{}])[-1]
+        calls = []
+        if last.get("role") == "tool":
+            with open(LOG, "a") as log:
+                log.write(json.dumps({"tool": str(last.get("content"))[:4000]}) + "\n")
+            text = "I read the page."
+        elif "Open the page" in json.dumps(last):
+            text = ""
+            calls = [{"id": "call_0", "type": "function",
+                      "function": {"name": "browse", "arguments": json.dumps({"action": "open", "url": URL})}}]
+        else:
+            text = "pong"
+        finish = "tool_calls" if calls else "stop"
+        if not body.get("stream"):
+            message = {"role": "assistant", "content": text or None, **({"tool_calls": calls} if calls else {})}
+            return self.whole({"object": "chat.completion", "model": "verify/stand-in", "usage": USAGE,
+                               "choices": [{"index": 0, "message": message, "finish_reason": finish}]})
+        frames = [{"choices": [{"index": 0, "delta": {"content": text}}]}] if text else []
+        frames += [{"choices": [{"index": 0, "delta": {"tool_calls": [{**c, "index": i}]}}]} for i, c in enumerate(calls)]
+        frames.append({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": USAGE})
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        for frame in frames:
+            self.wfile.write(f"data: {json.dumps(frame)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+"""
+MODEL_PORT = 18089
+REFUSED_LIVE = REFUSED
 
 
 def tls_answer(hostname: str, request: str) -> tuple[str, dict]:
@@ -612,6 +808,157 @@ def live_started(fly: LiveFly, machine: str, app: str | None = None, within: flo
           within, every=2)
 
 
+def browser_state(fly: LiveFly, app: str, machine: str) -> str:
+    return fly.ok("GET", f"/v1/apps/{app}/machines/{machine}").get("state", "")
+
+
+def live_browser(fly: LiveFly, name: str, mid: str, token: str, check, agent: bool, idle_within: int) -> dict:
+    app = f"{name}-browser"
+    found: dict = {}
+    status, _ = fly.request("GET", f"/v1/apps/{app}")
+    machines = fly.machines(app) if status == 200 else []
+    check("the space has its browser: one machine in its own browser app", len(machines) == 1,
+          {"app": app, "status": status, "machines": [m["id"] for m in machines]})
+    if len(machines) != 1:
+        return found
+    browser = machines[0]
+    bid = browser["id"]
+    found["machine"] = bid
+    config = browser["config"]
+    service = (config.get("services") or [{}])[0]
+    ips = fly.ok("GET", f"/v1/apps/{app}/ip_assignments")
+    ips = ips.get("ips", ips) if isinstance(ips, dict) else ips
+    check("the browser machine has no volume and no public address, only a private one on the space's network",
+          not config.get("mounts") and bool(ips)
+          and all(ip["ip"].startswith("fdaa") and (ip.get("network") or {}).get("name") == f"{name}-net" for ip in ips),
+          {"mounts": config.get("mounts"), "addresses": [(ip["ip"], (ip.get("network") or {}).get("name")) for ip in ips],
+           "memoryMb": config["guest"]["memory_mb"]})
+    check("Fly is set to stop the browser when idle and start it on a private request",
+          service.get("autostop") in ("stop", True) and service.get("autostart") is True
+          and service.get("min_machines_running") == 0, {k: service.get(k) for k in ("autostop", "autostart",
+                                                                                   "min_machines_running", "ports")})
+    host = fly.ok("GET", f"/v1/apps/{name}/machines/{mid}")
+    address = (host["config"].get("env") or {}).get("GUACA_BROWSER", "")
+    check("the host is told where its browser is", address == f"{app}.flycast:9223", address)
+    flycast = fly.exec(mid, ["python3", "-c", RESOLVES, address.rsplit(":", 1)[0]]).split(" ")[-1]
+    base = f"http://[{flycast}]:9223"
+    fly.exec(mid, ["/bin/sh", "-c", 'printf %s "$1" > /tmp/guaca-prove-drive.js', "sh", DRIVE])
+
+    def drive(url: str) -> dict:
+        said = fly.exec(mid, ["node", "/tmp/guaca-prove-drive.js", base, url], within=90)
+        try:
+            return json.loads(said.splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"failed": said[-200:]}
+
+    def stop_browser() -> None:
+        if browser_state(fly, app, bid) != "stopped":
+            fly.request("POST", f"/v1/apps/{app}/machines/{bid}/stop", {})
+        until("the browser machine is stopped", lambda: browser_state(fly, app, bid) == "stopped", 120, every=2)
+
+    if agent:
+        stop_browser()
+        found["agent"] = live_agent(fly, name, mid, token, check, app, bid)
+
+    stop_browser()
+    cold = drive(SCRIPTED_PAGE)
+    after = browser_state(fly, app, bid)
+    found["coldPageSeconds"] = round(cold.get("pageMs", 0) / 1000, 1)
+    check("a stopped browser starts when the host asks, and the first page comes back",
+          cold.get("title") == "Example Domain" and after == "started",
+          {"page": cold, "stateAfter": after, "firstPageSecondsFromStopped": found["coldPageSeconds"]})
+    warm = drive(SCRIPTED_PAGE)
+    found["warmPageSeconds"] = round(warm.get("pageMs", 0) / 1000, 1)
+    check("a running browser answers the next page", warm.get("title") == "Example Domain", warm)
+
+    host_ip = host.get("private_ip", "")
+    tried = {url: drive(url).get("error", "loaded") for url in (
+        f"http://[{host_ip}]:8787/health", f"http://{name}.internal:8787/health", "http://169.254.169.254/",
+        "http://127.0.0.1:9222/json/version", f"http://[{browser.get('private_ip', '')}]:9223/json/version")}
+    check("the browser cannot reach the host's port, by its private address or name, nor its own debugging port",
+          all(error in REFUSED_LIVE for error in tried.values()), tried)
+    inside = fly.exec(bid, ["/bin/sh", "-c", "test -e /var/lib/guaca && echo data || echo none; "
+                                             "grep -c ' /var/lib/guaca ' /proc/mounts || true"], app)
+    as_file = drive("file:///var/lib/guaca/").get("error", "loaded")
+    check("the browser cannot reach the host's volume: its machine has none and file:// is refused",
+          inside.split() == ["none", "0"] and as_file in REFUSED_LIVE, {"inside": inside.split(), "file": as_file})
+    walls = fly.exec(bid, ["/bin/sh", "-c", "nft list table inet guaca >/dev/null 2>&1 && echo nft || "
+                                            "(iptables -S OUTPUT | grep -q owner && echo iptables) || echo none; "
+                                            "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -c -- '--no-sand[b]ox' || true; "
+                                            "for p in $(pgrep -f -- '--type=rendere[r]'); do grep Seccomp: /proc/$p/status; done "
+                                            "| tr -s '\\t ' ' ' | sort -u"], app)
+    lines = walls.splitlines()
+    check("the browser's own firewall is up, Chromium is sandboxed, and its renderers run under seccomp",
+          bool(lines) and lines[0] in ("nft", "iptables") and lines[1:2] == ["0"] and lines[2:] == ["Seccomp: 2"],
+          lines)
+    public = subprocess.run(["python3", "-c", RESOLVES, f"{app}.fly.dev"], capture_output=True, text=True).stdout
+    check("the browser has no public name", public.startswith("unknown"), public.strip())
+
+    total = 0.0
+    try:
+        query = "https://api.fly.io/prometheus/" + fly.org + "/api/v1/query?query="
+        import urllib.parse
+        answer = fly.ok("GET", query + urllib.parse.quote(f'max_over_time((fly_instance_memory_mem_total{{app="{app}"}} - fly_instance_memory_mem_available{{app="{app}"}})[15m:])'))
+        result = (answer.get("data") or {}).get("result") or []
+        total = float(result[0]["value"][1]) / 2**20 if result else 0.0
+    except Failed:
+        pass
+    found["peakMiB"] = round(total)
+
+    began = time.monotonic()
+    try:
+        stopped = until("the idle browser is stopped by Fly", lambda: browser_state(fly, app, bid) == "stopped",
+                        idle_within, every=10)
+    except Failed:
+        stopped = False
+    found["stoppedAfterMinutes"] = round((time.monotonic() - began) / 60, 1)
+    fly.exec(mid, ["rm", "-f", "/tmp/guaca-prove-drive.js"])
+    check("the browser is stopped by Fly after it has been idle", bool(stopped),
+          {"minutesIdle": found["stoppedAfterMinutes"], "peakMemoryMiB": found["peakMiB"]})
+    return found
+
+
+def live_agent(fly: LiveFly, name: str, mid: str, token: str, check, app: str, bid: str) -> float:
+    log = f"/tmp/guaca-prove-model-{secrets.token_hex(3)}.jsonl"
+    fly.exec(mid, ["/bin/sh", "-c", 'printf %s "$1" > /tmp/guaca-prove-model.py', "sh", MODEL])
+    fly.exec(mid, [*AS_GUACA, f"setsid nohup python3 /tmp/guaca-prove-model.py {MODEL_PORT} {log} {SCRIPTED_PAGE} "
+                              ">/dev/null 2>&1 < /dev/null &"])
+    hostname = f"{name}.fly.dev"
+
+    def call_(name_: str, **args: object) -> object:
+        code, said, _ = https(hostname, "POST", "/v1/call", token, json.dumps({"name": name_, "args": args}))
+        reply = json.loads(said or "{}")
+        if code != 200 or "ok" not in reply:
+            raise Failed(f"{name_}: {code} {said[:200]}")
+        return reply["ok"]
+
+    call_("update_settings", patch={"provider": "compatible", "baseUrl": f"http://127.0.0.1:{MODEL_PORT}/v1",
+                                    "apiKey": "verify-stand-in", "defaultModel": "verify/stand-in"})
+    made = call_("create_agent", draft={"name": f"Reader {secrets.token_hex(2)}", "avatar": "avocado",
+                                        "color": "#7fb069", "model": "", "systemPrompt": ""})
+    agent = made["id"]
+    capabilities = call_("capabilities")
+    call_("give_agent_browser", id=agent)
+    began = time.monotonic()
+    call_("send_message", agentId=agent, text=f"Open the page {SCRIPTED_PAGE} and tell me its title.",
+          idempotencyKey=secrets.token_hex(8))
+
+    def read() -> str:
+        return fly.exec(mid, ["/bin/sh", "-c", f"cat {log} 2>/dev/null; true"])
+
+    try:
+        said = until("the agent's browse comes back", lambda: read(), 120, every=2)
+    except Failed:
+        said = ""
+    took = time.monotonic() - began
+    check("an agent asked to read a page gets it through the space's browser, woken from stopped",
+          capabilities.get("localBrowser") is True and "Example Domain" in said,
+          {"localBrowser": capabilities.get("localBrowser"), "toolResult": said[:240],
+           "secondsFromStopped": round(took, 1), "browserAfter": browser_state(fly, app, bid)})
+    fly.exec(mid, ["/bin/sh", "-c", f"pkill -f guaca-prove-model.py; rm -f /tmp/guaca-prove-model.py {log}; true"])
+    return round(took, 1)
+
+
 def live_network(fly: LiveFly, org: str, region: str | None, image: str, mid: str, check) -> None:
     probe = f"{fly.app}-probe-{secrets.token_hex(3)}"
     try:
@@ -629,6 +976,16 @@ def live_network(fly: LiveFly, org: str, region: str | None, image: str, mid: st
         to_probe = fly.exec(mid, ["python3", "-c", CONNECTS, probe_ip, "8080"])
         by_name = fly.exec(mid, ["python3", "-c", RESOLVES, f"{probe}.internal"])
         to_space = fly.exec(made["id"], ["python3", "-c", CONNECTS, space_ip, "22"], probe)
+        browser_app = f"{fly.app}-browser"
+        if fly.request("GET", f"/v1/apps/{browser_app}")[0] == 200 and fly.machines(browser_app):
+            listed = fly.ok("GET", f"/v1/apps/{browser_app}/ip_assignments")
+            flycast = [ip["ip"] for ip in (listed.get("ips", listed) if isinstance(listed, dict) else listed)]
+            private = fly.machines(browser_app)[0].get("private_ip", "")
+            seen = {f"{target}": fly.exec(made["id"], ["python3", "-c", CONNECTS, target, "9223"], probe)
+                    for target in [*flycast, private]}
+            seen["byName"] = fly.exec(made["id"], ["python3", "-c", RESOLVES, f"{browser_app}.flycast"], probe)
+            check("from another app in the organization, the space's browser cannot be reached",
+                  all(v.startswith(("closed", "unknown")) for v in seen.values()), seen)
         check("from inside the space, another app in the organization cannot be reached, nor reach it",
               bool(listening) and own.startswith("open") and to_probe.startswith("closed")
               and by_name.startswith("unknown") and to_space.startswith("closed"),
@@ -640,7 +997,8 @@ def live_network(fly: LiveFly, org: str, region: str | None, image: str, mid: st
         check(f"the throwaway app {probe} was destroyed", gone == 404, gone)
 
 
-def prove_live(name: str, probe_network: bool = True) -> tuple[list[dict], list[str]]:
+def prove_live(name: str, probe_network: bool = True, browser: bool = True, agent: bool = False,
+               idle_within: int = 1200, browser_only: bool = False) -> tuple[list[dict], list[str]]:
     fly = LiveFly(name)
     hostname = f"{name}.fly.dev"
     steps: list[dict] = []
@@ -654,12 +1012,18 @@ def prove_live(name: str, probe_network: bool = True) -> tuple[list[dict], list[
     if status != 200:
         raise Failed(f"there is no space named {name} this token can see (HTTP {status})")
     org = app.get("organization", {}).get("slug", "")
+    fly.org = org
     machines = fly.machines()
     check("the space has one machine, and it is started", len(machines) == 1 and machines[0]["state"] == "started",
           [{"id": m["id"], "state": m["state"], "region": m.get("region")} for m in machines])
     machine = machines[0]
     mid = machine["id"]
     image = machine["config"]["image"]
+    if browser_only:
+        found = live_browser(fly, name, mid, "", check, False, idle_within)
+        steps.append({"step": "the browser, measured", "pass": True, "observed": found})
+        print(f"NOTE  the browser, measured  {json.dumps(found)}", flush=True)
+        return steps, hidden
 
     head, cert = tls_answer(hostname, f"HEAD /health HTTP/1.1\r\nHost: {hostname}\r\nConnection: close\r\n\r\n")
     expires = ssl.cert_time_to_seconds(cert["notAfter"])
@@ -775,6 +1139,13 @@ def prove_live(name: str, probe_network: bool = True) -> tuple[list[dict], list[
     else:
         print("SKIP  the private network, as --skip-probe asks", flush=True)
 
+    if browser:
+        found = live_browser(fly, name, mid, token, check, agent, idle_within)
+        steps.append({"step": "the browser, measured", "pass": True, "observed": found})
+        print(f"NOTE  the browser, measured  {json.dumps(found)}", flush=True)
+    else:
+        print("SKIP  the browser, as --no-browser asks", flush=True)
+
     query = "https://api.fly.io/prometheus/" + org + "/api/v1/query?query="
     import urllib.parse
 
@@ -797,9 +1168,10 @@ def prove_live(name: str, probe_network: bool = True) -> tuple[list[dict], list[
     return steps, hidden
 
 
-def live_main(name: str, probe_network: bool = True) -> int:
+def live_main(name: str, probe_network: bool = True, browser: bool = True, agent: bool = False,
+              idle_within: int = 1200, browser_only: bool = False) -> int:
     try:
-        steps, hidden = prove_live(name, probe_network)
+        steps, hidden = prove_live(name, probe_network, browser, agent, idle_within, browser_only)
     except Failed as error:
         print(f"FAILED: {error}", file=sys.stderr)
         return 1
@@ -816,13 +1188,20 @@ def main() -> int:
         if at >= len(sys.argv):
             print("Name the space: deploy/space/prove.py --live <name>.", file=sys.stderr)
             return 2
-        return live_main(sys.argv[at], "--skip-probe" not in sys.argv)
+        idle = sys.argv[sys.argv.index("--idle-within") + 1] if "--idle-within" in sys.argv else "1200"
+        return live_main(sys.argv[at], "--skip-probe" not in sys.argv, "--no-browser" not in sys.argv,
+                         "--agent" in sys.argv, int(idle), "--browser-only" in sys.argv)
     image = os.environ.get("IMAGE", "")
     if not image:
         print("Set IMAGE to the guacad image to prove, such as IMAGE=guacad:abc1234.", file=sys.stderr)
         return 2
+    browser_image = os.environ.get("BROWSER_IMAGE", "")
+    if not browser_image:
+        print("Set BROWSER_IMAGE to the browser image to prove beside it, such as BROWSER_IMAGE=guaca-browser:abc1234 "
+              "built from deploy/browser.", file=sys.stderr)
+        return 2
     config = machine_config()
-    world = SpaceWorld(image, config)
+    world = SpaceWorld(image, config, browser_image, machine_config(BROWSER_APP))
     failed = None
     try:
         prove(world, config)
