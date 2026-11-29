@@ -32,6 +32,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "recall-model/": "recall-model/",
+      "../LICENSE": "LICENSE",
+      "../NOTICE-third-party": "NOTICE-third-party"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

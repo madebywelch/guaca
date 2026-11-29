@@ -2231,6 +2231,27 @@ CREATE TABLE interface_links (
 ) WITHOUT ROWID;
 "#,
     ),
+    (
+        84,
+        r#"
+CREATE VIRTUAL TABLE recall_vectors USING vec0(
+    card_id INTEGER PRIMARY KEY,
+    group_id TEXT PARTITION KEY,
+    agent_id TEXT,
+    embedding INT8[384] distance_metric=l2
+);
+CREATE TABLE recall_vector_jobs (card_id INTEGER PRIMARY KEY);
+CREATE TABLE recall_vector_backfill (before_id INTEGER NOT NULL);
+INSERT INTO recall_vector_backfill SELECT coalesce(max(id), 0) FROM recall_cards;
+CREATE TRIGGER recall_vector_queued AFTER INSERT ON recall_cards BEGIN
+    INSERT INTO recall_vector_jobs VALUES (new.id);
+END;
+CREATE TRIGGER recall_vector_forgotten AFTER DELETE ON recall_cards BEGIN
+    DELETE FROM recall_vector_jobs WHERE card_id = old.id;
+    DELETE FROM recall_vectors WHERE card_id = old.id;
+END;
+"#,
+    ),
 ];
 
 pub const DEFAULT_GROUP_ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -2254,6 +2275,7 @@ pub fn latest_version() -> i32 {
 }
 
 pub fn run(conn: &mut Connection) -> Result<i32, MigrationError> {
+    super::recall::register_vectors(conn)?;
     let enforced: bool = conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
     if enforced {
         conn.pragma_update(None, "foreign_keys", false)?;
@@ -2303,8 +2325,8 @@ fn apply(conn: &mut Connection, target: i32) -> Result<i32, MigrationError> {
             }
         }
 
-        let Some((version, sql)) = MIGRATIONS.iter().find(|(v, _)| *v > current) else {
-            break;
+        let Some((version, sql)) = MIGRATIONS.iter().find(|(v, _)| current < *v) else {
+            return Ok(current);
         };
 
         let already_present = (*version == 48 && has_remote(&tx)?)
@@ -2317,8 +2339,6 @@ fn apply(conn: &mut Connection, target: i32) -> Result<i32, MigrationError> {
         tx.commit()?;
         tracing::info!(version, "applied migration");
     }
-
-    Ok(target)
 }
 
 #[cfg(test)]
@@ -2411,10 +2431,52 @@ mod tests {
         (81, "5f81ca2cec639d751bad5b3560098720f54b3affaa3930930997b9898b1a64a9"),
         (82, "f538e384fc6162efc5c5b20dde3d4afd75fd0c2053f99b61973f802c52e10913"),
         (83, "bec11d4911a8a7da45ebed554f1d0bb831923dc5fb62bbf1f585fc38d5d15c56"),
+        (84, "e49d9732e022a44b702f6d2d153e39491ebc73fd746920087425a09799db3c5e"),
     ];
 
     fn memory() -> Connection {
         Connection::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn recall_vector_migration_writes_constant_rows() {
+        let measured = |cards: i64| {
+            let conn = memory();
+            for (version, sql) in MIGRATIONS.iter().take_while(|(version, _)| *version <= 83) {
+                conn.execute_batch(sql).unwrap();
+                conn.pragma_update(None, "user_version", *version).unwrap();
+            }
+            conn.execute(
+                "WITH RECURSIVE ids(id) AS (
+                     SELECT 1 UNION ALL SELECT id + 1 FROM ids WHERE id < ?1
+                 )
+                 INSERT INTO recall_cards (id, run_id, agent_id, group_id, message_id,
+                                           said, headline, said_at)
+                 SELECT id, 'run-' || id, 'agent', ?2, 'message-' || id, 'The plumber is named Ivo.',
+                        'Noted.', id FROM ids",
+                rusqlite::params![cards, DEFAULT_GROUP_ID],
+            )
+            .unwrap();
+
+            super::super::recall::register_vectors(&conn).unwrap();
+            let sql = MIGRATIONS.iter().find(|(version, _)| *version == 84).unwrap().1;
+            let before = conn.total_changes();
+            conn.execute_batch(sql).unwrap();
+            let writes = conn.total_changes() - before;
+            let (cursor, queued): (i64, i64) = conn
+                .query_row(
+                    "SELECT (SELECT before_id FROM recall_vector_backfill),
+                            (SELECT count(*) FROM recall_vector_jobs)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((cursor, queued), (cards, 0));
+            writes
+        };
+        let (few, many) = (measured(512), measured(100_000));
+        println!("migration 84 rows written: {few} over 512 cards, {many} over 100,000 cards");
+        assert_eq!(few, many);
     }
 
     #[test]

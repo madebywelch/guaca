@@ -1,4 +1,10 @@
-use rusqlite::{params, Connection, Row};
+use std::ffi::{c_char, c_int, CStr};
+use std::ptr;
+use std::sync::Arc;
+
+use rusqlite::{ffi, params, Connection, OptionalExtension, Row, TransactionBehavior};
+use sqlite_vec as _;
+use tokio::sync::Notify;
 
 use super::{Store, StoreError};
 use crate::domain::ids::{AgentId, GroupId, RunId};
@@ -34,6 +40,69 @@ const SEARCH: &str = "SELECT c.run_id, c.agent_id, c.message_id, c.said, c.headl
         AND c.agent_id IN (SELECT id FROM agents WHERE lifecycle <> 'terminated')
       ORDER BY rank, c.said_at DESC
       LIMIT ?3";
+
+const MEANING: &str = "WITH nearest AS MATERIALIZED (
+    SELECT card_id, distance FROM recall_vectors
+     WHERE embedding MATCH vec_int8(?1) AND k = ?2 AND group_id = ?3
+       AND distance <= ?4 AND agent_id IN (SELECT id FROM agents WHERE lifecycle <> 'terminated')
+     ORDER BY distance
+)
+SELECT c.run_id, c.agent_id, c.message_id, c.said, c.headline, c.said_at, '', nearest.distance
+  FROM nearest JOIN recall_cards c ON c.id = nearest.card_id
+ WHERE c.group_id = ?3
+ ORDER BY nearest.distance, c.said_at DESC, c.id DESC";
+
+unsafe extern "C" {
+    fn sqlite3_vec_init(
+        db: *mut ffi::sqlite3,
+        message: *mut *mut c_char,
+        api: *const ffi::sqlite3_api_routines,
+    ) -> c_int;
+}
+
+pub(super) fn register_vectors(conn: &Connection) -> rusqlite::Result<()> {
+    let registered = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_module_list WHERE name='vec0')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if registered {
+        return Ok(());
+    }
+    let mut message = ptr::null_mut();
+    let code = unsafe { sqlite3_vec_init(conn.handle(), &mut message, ptr::null()) };
+    if code == ffi::SQLITE_OK {
+        return Ok(());
+    }
+    let message = if message.is_null() {
+        None
+    } else {
+        let text = unsafe { CStr::from_ptr(message) }.to_string_lossy().into_owned();
+        unsafe { ffi::sqlite3_free(message.cast()) };
+        Some(text)
+    };
+    Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), message))
+}
+
+pub(crate) struct VectorJob {
+    card: i64,
+    run: String,
+    legacy: bool,
+    pub said: String,
+    pub headline: String,
+}
+
+impl VectorJob {
+    fn read(row: &Row<'_>, legacy: bool) -> rusqlite::Result<Self> {
+        Ok(Self {
+            card: row.get(0)?,
+            run: row.get(1)?,
+            said: row.get(2)?,
+            headline: row.get(3)?,
+            legacy,
+        })
+    }
+}
 
 pub(super) fn file(tx: &Connection, run: RunId) -> Result<bool, StoreError> {
     Ok(tx.execute(FILE, [run.to_string()])? > 0)
@@ -77,6 +146,98 @@ impl Store {
         Ok(cards)
     }
 
+    pub(crate) fn recall_written(&self) -> Arc<Notify> {
+        self.recall_written.clone()
+    }
+
+    pub(crate) fn next_recall_vector(&self) -> Result<Option<VectorJob>, StoreError> {
+        let conn = self.conn()?;
+        let live = conn
+            .query_row(
+                "SELECT c.id, c.run_id, c.said, c.headline
+                   FROM recall_vector_jobs j JOIN recall_cards c ON c.id=j.card_id
+                  ORDER BY j.card_id DESC LIMIT 1",
+                [],
+                |row| VectorJob::read(row, false),
+            )
+            .optional()?;
+        if live.is_some() {
+            return Ok(live);
+        }
+        let legacy = conn
+            .query_row(
+                "SELECT id, run_id, said, headline FROM recall_cards
+                  WHERE id <= (SELECT before_id FROM recall_vector_backfill)
+                  ORDER BY id DESC LIMIT 1",
+                [],
+                |row| VectorJob::read(row, true),
+            )
+            .optional()?;
+        Ok(legacy)
+    }
+
+    pub(crate) fn finish_recall_vector(
+        &self,
+        job: &VectorJob,
+        embedding: &[u8],
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let card: Option<(String, String, bool)> = tx
+            .query_row(
+                "SELECT group_id, agent_id,
+                        EXISTS (SELECT 1 FROM recall_vectors WHERE card_id=?1)
+                   FROM recall_cards WHERE id=?1 AND run_id=?2",
+                params![job.card, job.run],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((group, agent, exists)) = card {
+            if !exists {
+                tx.execute(
+                    "INSERT INTO recall_vectors (card_id, group_id, agent_id, embedding)
+                     VALUES (?1, ?2, ?3, vec_int8(?4))",
+                    params![job.card, group, agent, embedding],
+                )?;
+            }
+            if !job.legacy {
+                tx.execute("DELETE FROM recall_vector_jobs WHERE card_id=?1", [job.card])?;
+            }
+        }
+        if job.legacy {
+            tx.execute(
+                "UPDATE recall_vector_backfill SET before_id=min(before_id, ?1 - 1)",
+                [job.card],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn recall_by_meaning(
+        &self,
+        group: GroupId,
+        embedding: &[u8],
+        limit: u32,
+        max_distance: f32,
+    ) -> Result<Vec<(Card, f32)>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare_cached(MEANING)?;
+        let rows = stmt
+            .query_map(params![embedding, limit, group.to_string(), max_distance], |row| {
+                Ok((read(row)?, row.get(7)?))
+            })?;
+        let mut cards = Vec::new();
+        for row in rows {
+            let (read, distance) = row?;
+            let (mut card, said) = read?;
+            card.said =
+                recall::excerpt(&said, &said.chars().take(recall::WHOLE_CHARS).collect::<String>());
+            cards.push((card, distance));
+        }
+        Ok(cards)
+    }
+
     pub fn recall_cards(&self, group: GroupId) -> Result<Vec<Card>, StoreError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
@@ -94,8 +255,12 @@ impl Store {
     }
 
     pub fn forget_recall(&self, agent: AgentId) -> Result<usize, StoreError> {
-        let conn = self.conn()?;
-        Ok(conn.execute("DELETE FROM recall_cards WHERE agent_id = ?1", [agent.to_string()])?)
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let forgotten =
+            tx.execute("DELETE FROM recall_cards WHERE agent_id = ?1", [agent.to_string()])?;
+        tx.commit()?;
+        Ok(forgotten)
     }
 }
 
@@ -222,11 +387,21 @@ mod tests {
         told(&store, cedric, "The plumber comes on Tuesday.", "Noted.");
         told(&store, dora, "The plumber is called Ivo.", "Noted.");
 
+        let packed = [1_u8; 384];
+        while let Some(job) = store.next_recall_vector().unwrap() {
+            store.finish_recall_vector(&job, &packed).unwrap();
+        }
+
         store.delete_group_messages(group).unwrap();
+        assert!(store.recall_by_meaning(group, &packed, 5, 0.01).unwrap().is_empty());
+        assert_eq!(store.recall_by_meaning(other.id, &packed, 5, 0.01).unwrap().len(), 2);
         assert!(store.recall_cards(group).unwrap().is_empty());
         assert_eq!(store.recall_cards(other.id).unwrap().len(), 2, "another group keeps its own");
 
         store.forget_recall(cedric).unwrap();
+        let remaining = store.recall_by_meaning(other.id, &packed, 5, 0.01).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0.agent_id, dora);
         let left = store.recall_cards(other.id).unwrap();
         assert_eq!(left.iter().map(|c| c.agent_id).collect::<Vec<_>>(), vec![dora]);
         assert_eq!(found(&store, other.id, "plumber").len(), 1);
@@ -242,6 +417,56 @@ mod tests {
         assert!(found(&store, group, "gate code").is_empty());
         store.restore_agent(anna, "Anna").unwrap();
         assert_eq!(found(&store, group, "gate code").len(), 1);
+    }
+
+    #[test]
+    fn upgrading_from_interfaces_and_restarting_keep_unfinished_vector_work() {
+        let (dir, store) = store();
+        let anna = hired(&store, "Anna", None);
+        let first = told(&store, anna, "The spare battery is in the garage.", "Noted.");
+        let next = told(&store, anna, "The plumber is called Ivo.", "Noted.");
+        let mut conn = store.conn().unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER recall_vector_queued; DROP TRIGGER recall_vector_forgotten;
+             DROP TABLE recall_vectors; DROP TABLE recall_vector_jobs;
+             DROP TABLE recall_vector_backfill; PRAGMA user_version=83;
+             INSERT INTO interface_links VALUES ('slack', 'channel', 'channel-id');
+             INSERT INTO operator_feed (key, kind, body, created_at)
+             VALUES ('notice', 'thread_notice', '{}', 1);",
+        )
+        .unwrap();
+        assert_eq!(super::super::migrations::run(&mut conn).unwrap(), 84);
+        let links: String = conn
+            .query_row("SELECT value FROM interface_links WHERE scope='slack'", [], |r| r.get(0))
+            .unwrap();
+        let notice: String = conn
+            .query_row("SELECT body FROM operator_feed WHERE key='notice'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((links.as_str(), notice.as_str()), ("channel-id", "{}"));
+        drop(conn);
+
+        let packed = [1_u8; 384];
+        let job = store.next_recall_vector().unwrap().unwrap();
+        assert!(job.legacy);
+        assert_eq!(job.run, next.to_string());
+        store.finish_recall_vector(&job, &packed).unwrap();
+
+        drop(store);
+        let store = Store::open(&dir.path().join("guac.db")).unwrap();
+        let job = store.next_recall_vector().unwrap().unwrap();
+        assert!(job.legacy);
+        assert_eq!(job.run, first.to_string());
+        store.delete_channel_messages(anna).unwrap();
+        let replacement = told(&store, anna, "A new conversation.", "Noted.");
+        store.finish_recall_vector(&job, &packed).unwrap();
+        let left = store.next_recall_vector().unwrap().unwrap();
+        assert_eq!(left.run, replacement.to_string());
+        assert!(!left.legacy);
+        let conn = store.conn().unwrap();
+        let vectors = conn
+            .query_row("SELECT count(*) FROM recall_vectors", [], |r| r.get::<_, u32>(0))
+            .unwrap();
+        assert_eq!(vectors, 0, "clearing cannot be undone by a vector already being computed");
     }
 
     #[test]
@@ -507,6 +732,56 @@ mod speed {
         .collect()
     }
 
+    fn test_vector() -> Vec<u8> {
+        (1..=384).map(|n| (n % 128) as u8).collect()
+    }
+
+    fn add_vectors(store: &Store, group: GroupId, embedding: &[u8]) {
+        let mut conn = store.conn().unwrap();
+        let tx = conn.transaction().unwrap();
+        let group = group.to_string();
+        {
+            let mut cards =
+                tx.prepare("SELECT id, agent_id FROM recall_cards WHERE group_id=?1").unwrap();
+            let mut rows = cards.query([&group]).unwrap();
+            let mut insert = tx
+                .prepare(
+                    "INSERT INTO recall_vectors (card_id, group_id, agent_id, embedding)
+                 VALUES (?1, ?2, ?3, vec_int8(?4))",
+                )
+                .unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                let id: i64 = row.get(0).unwrap();
+                let agent: String = row.get(1).unwrap();
+                insert.execute(params![id, group, agent, embedding]).unwrap();
+            }
+        }
+        tx.execute("DELETE FROM recall_vector_jobs", []).unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn meaning_work(store: &Store, group: GroupId, embedding: &[u8]) -> (usize, i32) {
+        let conn = store.conn().unwrap();
+        let mut stmt = conn.prepare(MEANING).unwrap();
+        let found = stmt
+            .query_map(params![embedding, CANDIDATES, group.to_string(), 0.01], |_| Ok(()))
+            .unwrap()
+            .map(Result::unwrap)
+            .count();
+        (found, stmt.get_status(StatementStatus::VmStep))
+    }
+
+    fn meaning_plan(store: &Store, group: GroupId, embedding: &[u8]) -> Vec<String> {
+        let conn = store.conn().unwrap();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {MEANING}")).unwrap();
+        stmt.query_map(params![embedding, CANDIDATES, group.to_string(), 0.01], |row| {
+            row.get::<_, String>(3)
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
     #[test]
     fn a_search_reads_the_index_and_does_no_more_work_over_a_hundred_thousand_cards_than_over_a_thousand(
     ) {
@@ -537,6 +812,34 @@ mod speed {
         assert!(
             steps_many <= steps_few * 2,
             "a search over {CARDS} cards took {steps_many} steps, {steps_few} over {FEW_CARDS}"
+        );
+
+        let vector = test_vector();
+        add_vectors(&few, few_group, &vector);
+        add_vectors(&many, many_group, &vector);
+
+        let plan = meaning_plan(&many, many_group, &vector);
+        println!("meaning plan: {plan:?}");
+        assert!(
+            plan.iter().any(|step| {
+                step.starts_with("SCAN recall_vectors VIRTUAL TABLE INDEX")
+                    && step.contains('{')
+                    && step.contains('}')
+                    && step.contains(']')
+            }),
+            "vec0 did not use nearest neighbors with k and the group partition: {plan:?}"
+        );
+        assert!(
+            plan.iter().any(|step| step.starts_with("SEARCH c USING INTEGER PRIMARY KEY")),
+            "meaning search did not fetch the ranked cards by ID: {plan:?}"
+        );
+        let (found_few, steps_few) = meaning_work(&few, few_group, &vector);
+        let (found_many, steps_many) = meaning_work(&many, many_group, &vector);
+        println!("meaning SQL steps: {steps_few} over {FEW_CARDS}, {steps_many} over {CARDS}");
+        assert_eq!((found_few, found_many), (CANDIDATES as usize, CANDIDATES as usize));
+        assert!(
+            steps_many <= steps_few * 2,
+            "SQLite work after the vector scan grew with the corpus"
         );
     }
 }

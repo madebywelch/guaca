@@ -4364,13 +4364,15 @@ def recall_cards(w: World, agent: str) -> int:
 
 def scenario_recall(w: World) -> None:
     shown: list[str] = []
+    told_by_meaning = "My daughter Maya turns seven in June."
+    asked_by_meaning = "When is my kid's birthday party due?"
 
     def script(c: Call) -> Reply | None:
         if reply := hello(c):
             return reply
-        if c.speaker == AGENT and c.last_user.endswith(TOLD):
+        if c.speaker == AGENT and c.last_user.endswith((TOLD, told_by_meaning)):
             return say("Noted.")
-        if c.speaker == PLANNER and c.last_user.endswith(WHICH_FLIGHT):
+        if c.speaker == PLANNER and c.last_user.endswith((WHICH_FLIGHT, asked_by_meaning)):
             shown.append(c.system)
             return say("I answered from what I was shown.")
         return None
@@ -4406,6 +4408,17 @@ def scenario_recall(w: World) -> None:
             len(shown) == 2 and FLIGHT not in shown[-1] and RECALLED not in shown[-1],
             observed={"asked": len(shown), "flight": FLIGHT in shown[-1], "section": RECALLED in shown[-1]},
             shot=True)
+    write(w, AGENT, told_by_meaning)
+    settled(w, 5, "the conversation about Maya settles")
+    w.wait("the card about Maya has been indexed", lambda: w.host.scalar(
+        "SELECT count(*) FROM recall_cards c LEFT JOIN recall_vector_jobs j ON j.card_id=c.id "
+        "WHERE c.said=? AND j.card_id IS NULL", told_by_meaning) == 1)
+    write(w, PLANNER, asked_by_meaning)
+    settled(w, 6, "the other agent answers the question asked in different words")
+    recalled = shown[-1].split(RECALLED, 1)[1].split("\n## ", 1)[0] if RECALLED in shown[-1] else ""
+    w.check("the other agent recalls the card when the question uses different words",
+            told_by_meaning in recalled, observed={"Maya": told_by_meaning in recalled},
+            detail=recalled[:600] or None, shot=True)
     no_unscripted(w)
 
 
@@ -5053,6 +5066,7 @@ SCENARIOS: dict[str, Scenario] = {
         "what the person said is filed once, under the agent it was said to",
         "the other agent in the group is shown what the person told the first one, as data",
         "after the conversation is cleared, nothing of it is recalled",
+        "the other agent recalls the card when the question uses different words",
         "every model call was one the scenario scripted",
     )),
     "peers": Scenario(scenario_peers, "An agent asks another, the answer comes back and the conversation ends; two "

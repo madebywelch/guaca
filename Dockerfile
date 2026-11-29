@@ -62,6 +62,9 @@ RUN curl -fsSL https://claude.ai/install.sh -o /tmp/install-claude.sh \
 ENV DISABLE_AUTOUPDATER=1
 COPY --from=daemon /app/src-tauri/target/release/guacad /usr/local/bin/guacad
 COPY --from=daemon /app/src-tauri/target/release/guaca-updater /usr/local/bin/guaca-updater
+COPY --from=daemon /app/src-tauri/recall-model /usr/share/guaca/recall-model
+COPY LICENSE /usr/share/doc/guaca/copyright
+COPY NOTICE-third-party /usr/share/doc/guaca/NOTICE-third-party
 COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=web /app/dist /usr/share/guaca/web
 
@@ -69,6 +72,7 @@ ENV HOME=/var/lib/guaca \
     GUACA_ROOT=/var/lib/guaca \
     GUACA_BIND=0.0.0.0:8787 \
     GUACA_WEB=/usr/share/guaca/web \
+    GUACA_RECALL_MODEL_DIR=/usr/share/guaca/recall-model \
     GUAC_LOG=guac=info,warn
 VOLUME /var/lib/guaca
 EXPOSE 8787

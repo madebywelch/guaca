@@ -1,6 +1,7 @@
 #![cfg(feature = "server")]
 
 use std::net::SocketAddr;
+use std::path::Path;
 
 use futures_util::StreamExt;
 use guac_lib::boot::Paths;
@@ -26,8 +27,18 @@ async fn workspace_in(
     dir: tempfile::TempDir,
     updater: Option<std::path::PathBuf>,
 ) -> (SocketAddr, tempfile::TempDir) {
-    let bound = guac_lib::server::bind(guac_lib::server::Settings {
-        root: dir.path().to_path_buf(),
+    let bound = bind_workspace(dir.path(), updater).await;
+    let addr = bound.addr;
+    tokio::spawn(bound.serve());
+    (addr, dir)
+}
+
+async fn bind_workspace(
+    root: &Path,
+    updater: Option<std::path::PathBuf>,
+) -> guac_lib::server::Bound {
+    guac_lib::server::bind(guac_lib::server::Settings {
+        root: root.to_path_buf(),
         bind: "127.0.0.1:0".parse().expect("a loopback address"),
         token: TOKEN.to_string(),
         web: None,
@@ -37,11 +48,7 @@ async fn workspace_in(
         space: false,
     })
     .await
-    .expect("the workspace opens");
-
-    let addr = bound.addr;
-    tokio::spawn(bound.serve());
-    (addr, dir)
+    .expect("the workspace opens")
 }
 
 async fn call(addr: SocketAddr, name: &str, args: Value) -> (u16, Value) {
