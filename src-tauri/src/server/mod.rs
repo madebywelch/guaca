@@ -1,5 +1,6 @@
 mod live;
 
+use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -76,13 +77,21 @@ const _: () = assert!(
 impl Bound {
     pub async fn serve(self) -> Result<(), String> {
         let runtime = self.runtime;
-        axum::serve(self.listener, self.app)
+        let draining = runtime.clone();
+        let http = axum::serve(self.listener, self.app)
             .with_graceful_shutdown(async move {
                 stopped().await;
-                runtime.drain(DRAIN_WINDOW).await;
+                draining.drain(DRAIN_WINDOW).await;
             })
-            .await
-            .map_err(|err| format!("the server stopped: {err}"))
+            .into_future();
+        let (served, ()) = tokio::join!(biased;
+            http,
+            async {
+                runtime.start_recall();
+                runtime.start_compost();
+            }
+        );
+        served.map_err(|err| format!("the server stopped: {err}"))
     }
 }
 

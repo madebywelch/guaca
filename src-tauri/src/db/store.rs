@@ -489,6 +489,14 @@ impl Store {
     }
 
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        Self::open_with_recall(path, true)
+    }
+
+    pub(crate) fn open_before_recall(path: &Path) -> Result<Self, StoreError> {
+        Self::open_with_recall(path, false)
+    }
+
+    fn open_with_recall(path: &Path, initialize_recall: bool) -> Result<Self, StoreError> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -505,11 +513,17 @@ impl Store {
                     path.display()
                 )));
             }
-            migrations::run(&mut bootstrap)?;
+            if initialize_recall {
+                migrations::run(&mut bootstrap)?;
+            } else {
+                migrations::run_before_recall(&mut bootstrap)?;
+            }
         }
 
-        let manager = SqliteConnectionManager::file(path).with_init(|conn| {
-            super::recall::register_vectors(conn)?;
+        let manager = SqliteConnectionManager::file(path).with_init(move |conn| {
+            if initialize_recall {
+                super::recall::register_vectors(conn)?;
+            }
             conn.execute_batch(
                 "PRAGMA busy_timeout = 5000;
                  PRAGMA synchronous = NORMAL;
@@ -3693,6 +3707,7 @@ impl Store {
     pub fn delete_group_messages(&self, group: GroupId) -> Result<usize, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::recall::prepare_to_forget(&tx)?;
         tx.execute(
             "DELETE FROM recall_cards
               WHERE group_id=?1 OR agent_id IN (SELECT id FROM agents WHERE group_id=?1)",
@@ -3766,6 +3781,7 @@ impl Store {
     pub fn delete_channel_messages(&self, channel: AgentId) -> Result<usize, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::recall::prepare_to_forget(&tx)?;
         tx.execute("DELETE FROM recall_cards WHERE agent_id=?1", params![channel.to_string()])?;
         let deleted =
             tx.execute("DELETE FROM messages WHERE channel_id=?1", params![channel.to_string()])?;

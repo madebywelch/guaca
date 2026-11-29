@@ -28,8 +28,6 @@ const ADDITIONAL_MIN_SIMILARITY: f32 = 0.375;
 const PERSONAL_REFERENCES: &[&str] =
     &["i", "my", "mine", "myself", "we", "our", "ours", "ourselves"];
 const ACKNOWLEDGMENT_WEIGHT: f32 = 0.9;
-const COLD_MODEL_WAIT: Duration = Duration::from_millis(80);
-const BACKFILL_START: Duration = Duration::from_secs(1);
 const BACKFILL_PAUSE: Duration = Duration::from_millis(20);
 const INDEX_RETRY: Duration = Duration::from_secs(5);
 const INDEX_IDLE_POLL: Duration = Duration::from_secs(5);
@@ -190,17 +188,23 @@ fn model_dir() -> PathBuf {
 
 pub(super) struct Recall {
     source: Arc<Source>,
-    indexer: JoinHandle<()>,
+    vectors_ready: Arc<AtomicBool>,
+    indexer: OnceLock<JoinHandle<()>>,
 }
 
 impl Recall {
-    pub fn start(handle: &Handle, store: Store, path: Option<PathBuf>) -> Self {
+    pub fn new(path: Option<PathBuf>) -> Self {
         let source = Arc::new(match path {
             Some(path) => Source::Override { path, slot: Box::default() },
             None => Source::Shipped,
         });
-        let indexer = handle.spawn(index(store, source.clone()));
-        Self { source, indexer }
+        Self { source, vectors_ready: Default::default(), indexer: OnceLock::new() }
+    }
+
+    pub fn start(&self, handle: &Handle, store: &Store) {
+        self.indexer.get_or_init(|| {
+            handle.spawn(index(store.clone(), self.source.clone(), self.vectors_ready.clone()))
+        });
     }
 
     pub async fn search(&self, store: &Store, group: GroupId, parts: Vec<String>) -> Vec<Card> {
@@ -208,24 +212,17 @@ impl Recall {
         else {
             return Vec::new();
         };
-        if self.source.slot().get().is_none() {
-            let source = self.source.clone();
-            let store = store.clone();
-            let warming = tokio::task::spawn_blocking(move || {
-                if store.has_recall_cards(group).unwrap_or(false) {
-                    source.load();
-                }
-            });
-            let _ = tokio::time::timeout(COLD_MODEL_WAIT, warming).await;
-        }
         let store = store.clone();
         let source = self.source.clone();
+        let vectors_ready = self.vectors_ready.load(Ordering::Acquire);
         tokio::task::spawn_blocking(move || {
             let mut ranked = store.recall(group, &query, CANDIDATES).unwrap_or_else(|err| {
                 tracing::warn!(%err, "could not search recall by words");
                 Vec::new()
             });
-            if let Some(model) = source.slot().get().and_then(Option::as_ref) {
+            if let Some(model) =
+                source.slot().get().and_then(Option::as_ref).filter(|_| vectors_ready)
+            {
                 add_meaning(&store, group, &parts, model, &mut ranked);
             }
             ranked
@@ -297,7 +294,9 @@ fn contextual_limit(mut nearest: impl Iterator<Item = f32>) -> usize {
 
 impl Drop for Recall {
     fn drop(&mut self) {
-        self.indexer.abort();
+        if let Some(indexer) = self.indexer.get() {
+            indexer.abort();
+        }
     }
 }
 
@@ -307,16 +306,13 @@ enum Indexed {
     Unavailable,
 }
 
-async fn index(store: Store, source: Arc<Source>) {
+async fn index(store: Store, source: Arc<Source>, vectors_ready: Arc<AtomicBool>) {
     let written = store.recall_written();
-    tokio::select! {
-        () = tokio::time::sleep(BACKFILL_START) => {}
-        () = written.notified() => {}
-    }
     loop {
         let store = store.clone();
         let source = source.clone();
-        match tokio::task::spawn_blocking(move || index_one(&store, &source)).await {
+        let ready = vectors_ready.clone();
+        match tokio::task::spawn_blocking(move || index_one(&store, &source, &ready)).await {
             Ok(Ok(Indexed::Card)) => tokio::time::sleep(BACKFILL_PAUSE).await,
             Ok(Ok(Indexed::Idle)) => {
                 let _ = tokio::time::timeout(INDEX_IDLE_POLL, written.notified()).await;
@@ -334,7 +330,15 @@ async fn index(store: Store, source: Arc<Source>) {
     }
 }
 
-fn index_one(store: &Store, source: &Source) -> Result<Indexed, StoreError> {
+fn index_one(
+    store: &Store,
+    source: &Source,
+    vectors_ready: &AtomicBool,
+) -> Result<Indexed, StoreError> {
+    if !vectors_ready.load(Ordering::Relaxed) {
+        store.initialize_recall()?;
+        vectors_ready.store(true, Ordering::Release);
+    }
     let Some(job) = store.next_recall_vector()? else {
         return Ok(Indexed::Idle);
     };

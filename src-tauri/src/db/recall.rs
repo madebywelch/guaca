@@ -6,7 +6,7 @@ use rusqlite::{ffi, params, Connection, OptionalExtension, Row, TransactionBehav
 use sqlite_vec as _;
 use tokio::sync::Notify;
 
-use super::{Store, StoreError};
+use super::{migrations, Store, StoreError};
 use crate::domain::ids::{AgentId, GroupId, RunId};
 use crate::domain::recall::{self, Card, ELLIPSIS, EXCERPT_TOKENS};
 
@@ -61,6 +61,14 @@ unsafe extern "C" {
 }
 
 pub(super) fn register_vectors(conn: &Connection) -> rusqlite::Result<()> {
+    let registered = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_module_list WHERE name='vec0')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if registered {
+        return Ok(());
+    }
     let mut message = ptr::null_mut();
     let code = unsafe { sqlite3_vec_init(conn.handle(), &mut message, ptr::null()) };
     if code == ffi::SQLITE_OK {
@@ -74,6 +82,14 @@ pub(super) fn register_vectors(conn: &Connection) -> rusqlite::Result<()> {
         Some(text)
     };
     Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), message))
+}
+
+pub(super) fn prepare_to_forget(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))?;
+    if version >= migrations::RECALL_VECTORS_VERSION {
+        register_vectors(tx)?;
+    }
+    Ok(())
 }
 
 pub(crate) struct VectorJob {
@@ -138,13 +154,10 @@ impl Store {
         Ok(cards)
     }
 
-    pub(crate) fn has_recall_cards(&self, group: GroupId) -> Result<bool, StoreError> {
-        let conn = self.conn()?;
-        Ok(conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM recall_cards WHERE group_id=?1)",
-            [group.to_string()],
-            |row| row.get(0),
-        )?)
+    pub(crate) fn initialize_recall(&self) -> Result<(), StoreError> {
+        let mut conn = self.conn()?;
+        migrations::run(&mut conn)?;
+        Ok(())
     }
 
     pub(crate) fn recall_written(&self) -> Arc<Notify> {
@@ -183,6 +196,7 @@ impl Store {
         embedding: &[u8],
     ) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
+        register_vectors(&conn)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let card: Option<(String, String, bool)> = tx
             .query_row(
@@ -223,6 +237,7 @@ impl Store {
         max_distance: f32,
     ) -> Result<Vec<(Card, f32)>, StoreError> {
         let conn = self.conn()?;
+        register_vectors(&conn)?;
         let mut stmt = conn.prepare_cached(MEANING)?;
         let rows = stmt
             .query_map(params![embedding, limit, group.to_string(), max_distance], |row| {
@@ -256,8 +271,13 @@ impl Store {
     }
 
     pub fn forget_recall(&self, agent: AgentId) -> Result<usize, StoreError> {
-        let conn = self.conn()?;
-        Ok(conn.execute("DELETE FROM recall_cards WHERE agent_id = ?1", [agent.to_string()])?)
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        prepare_to_forget(&tx)?;
+        let forgotten =
+            tx.execute("DELETE FROM recall_cards WHERE agent_id = ?1", [agent.to_string()])?;
+        tx.commit()?;
+        Ok(forgotten)
     }
 }
 

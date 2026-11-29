@@ -924,8 +924,21 @@ impl Runtime {
         disk: OnDisk,
         events: Arc<dyn EventSink>,
     ) -> Self {
+        let runtime = Self::with_handle_before_recall(handle, store, llm, config, disk, events);
+        runtime.start_recall();
+        runtime
+    }
+
+    pub(crate) fn with_handle_before_recall(
+        handle: tokio::runtime::Handle,
+        store: Store,
+        llm: LlmClient,
+        config: AppConfig,
+        disk: OnDisk,
+        events: Arc<dyn EventSink>,
+    ) -> Self {
         let OnDisk { workspace, skills, notebooks, files, recall_model } = disk;
-        let recall = recall::Recall::start(&handle, store.clone(), recall_model);
+        let recall = recall::Recall::new(recall_model);
         Self {
             inner: Arc::new(Inner {
                 workspace_lease: Mutex::new(None),
@@ -968,6 +981,10 @@ impl Runtime {
                 events,
             }),
         }
+    }
+
+    pub(crate) fn start_recall(&self) {
+        self.inner.recall.start(&self.inner.handle, &self.inner.store);
     }
 
     pub fn plugins_at(&self, endpoints: HashMap<String, String>) {

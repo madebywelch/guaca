@@ -1,6 +1,7 @@
 #![cfg(feature = "server")]
 
 use std::net::SocketAddr;
+use std::path::Path;
 
 use futures_util::StreamExt;
 use guac_lib::boot::Paths;
@@ -26,8 +27,18 @@ async fn workspace_in(
     dir: tempfile::TempDir,
     updater: Option<std::path::PathBuf>,
 ) -> (SocketAddr, tempfile::TempDir) {
-    let bound = guac_lib::server::bind(guac_lib::server::Settings {
-        root: dir.path().to_path_buf(),
+    let bound = bind_workspace(dir.path(), updater).await;
+    let addr = bound.addr;
+    tokio::spawn(bound.serve());
+    (addr, dir)
+}
+
+async fn bind_workspace(
+    root: &Path,
+    updater: Option<std::path::PathBuf>,
+) -> guac_lib::server::Bound {
+    guac_lib::server::bind(guac_lib::server::Settings {
+        root: root.to_path_buf(),
         bind: "127.0.0.1:0".parse().expect("a loopback address"),
         token: TOKEN.to_string(),
         web: None,
@@ -37,11 +48,7 @@ async fn workspace_in(
         space: false,
     })
     .await
-    .expect("the workspace opens");
-
-    let addr = bound.addr;
-    tokio::spawn(bound.serve());
-    (addr, dir)
+    .expect("the workspace opens")
 }
 
 async fn call(addr: SocketAddr, name: &str, args: Value) -> (u16, Value) {
@@ -54,6 +61,26 @@ async fn call(addr: SocketAddr, name: &str, args: Value) -> (u16, Value) {
         .expect("the daemon answers");
     let status = response.status().as_u16();
     (status, response.json().await.expect("the answer is JSON"))
+}
+
+#[tokio::test]
+async fn health_answers_while_the_recall_migration_cannot_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let bound = bind_workspace(dir.path(), None).await;
+    let addr = bound.addr;
+    let mut conn = rusqlite::Connection::open(Paths::under(dir.path()).db()).unwrap();
+    let lock = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+    let version = || lock.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0));
+    assert_eq!(version().unwrap(), 83, "binding must leave the recall migration pending");
+
+    let server = tokio::spawn(bound.serve());
+    let response = reqwest::get(format!("http://{addr}/health")).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["status"], "ok");
+    assert_eq!(version().unwrap(), 83, "health answers while recall still cannot migrate");
+    lock.rollback().unwrap();
+    server.abort();
 }
 
 #[tokio::test]
