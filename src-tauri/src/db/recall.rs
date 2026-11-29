@@ -180,7 +180,7 @@ impl Store {
         &self,
         job: &VectorJob,
         embedding: &[u8],
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let card: Option<(String, String, bool)> = tx
@@ -192,6 +192,7 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
+        let mut inserted = false;
         if let Some((group, agent, exists)) = card {
             if !exists {
                 tx.execute(
@@ -199,6 +200,7 @@ impl Store {
                      VALUES (?1, ?2, ?3, vec_int8(?4))",
                     params![job.card, group, agent, embedding],
                 )?;
+                inserted = true;
             }
             if !job.legacy {
                 tx.execute("DELETE FROM recall_vector_jobs WHERE card_id=?1", [job.card])?;
@@ -211,7 +213,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(inserted)
     }
 
     pub(crate) fn recall_by_meaning(
@@ -449,7 +451,7 @@ mod tests {
         let job = store.next_recall_vector().unwrap().unwrap();
         assert!(job.legacy);
         assert_eq!(job.run, next.to_string());
-        store.finish_recall_vector(&job, &packed).unwrap();
+        assert!(store.finish_recall_vector(&job, &packed).unwrap());
 
         drop(store);
         let store = Store::open(&dir.path().join("guac.db")).unwrap();
@@ -458,7 +460,7 @@ mod tests {
         assert_eq!(job.run, first.to_string());
         store.delete_channel_messages(anna).unwrap();
         let replacement = told(&store, anna, "A new conversation.", "Noted.");
-        store.finish_recall_vector(&job, &packed).unwrap();
+        assert!(!store.finish_recall_vector(&job, &packed).unwrap());
         let left = store.next_recall_vector().unwrap().unwrap();
         assert_eq!(left.run, replacement.to_string());
         assert!(!left.legacy);

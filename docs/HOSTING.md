@@ -1249,6 +1249,11 @@ older build never runs on a volume a newer one may have migrated, which
 `guacad` itself also refuses. An update to an older version than the running
 one is refused before anything stops.
 
+After an update, look in the host log for `local recall model loaded` and then
+`recall index caught up`, which reports how many cards the host indexed.
+A missing line means that step is still pending or could not complete, and a
+recall model warning ending in `using word search` means recall uses words only.
+
 **The space's browser.** `create` also makes the built-in browser the Mac
 runs beside its host: `deploy/browser` on a second Machine, in an app of its
 own, `<name>-browser`, created on the space's private network. It has no

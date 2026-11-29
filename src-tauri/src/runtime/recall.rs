@@ -2,7 +2,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::Tensor;
@@ -172,8 +172,12 @@ impl Source {
                         return None;
                     }
                 };
+                let started = Instant::now();
                 match Model::open(&path) {
-                    Ok(model) => Some(model),
+                    Ok(model) => {
+                        tracing::info!(elapsed_ms = started.elapsed().as_millis(), "local recall model loaded");
+                        Some(model)
+                    }
                     Err(err) => {
                         tracing::warn!(%err, model = %path.display(), "local recall model unavailable; using word search");
                         None
@@ -327,19 +331,32 @@ impl Drop for Recall {
 }
 
 enum Indexed {
-    Card,
+    Card { inserted: bool },
     Idle,
     Unavailable,
 }
 
 async fn index(store: Store, source: Arc<Source>) {
+    let mut catch_up = Some((Instant::now(), 0_u64));
     let written = store.recall_written();
     loop {
         let store = store.clone();
         let source = source.clone();
         match tokio::task::spawn_blocking(move || index_one(&store, &source)).await {
-            Ok(Ok(Indexed::Card)) => tokio::time::sleep(BACKFILL_PAUSE).await,
+            Ok(Ok(Indexed::Card { inserted })) => {
+                if let Some((_, cards)) = &mut catch_up {
+                    *cards += u64::from(inserted);
+                }
+                tokio::time::sleep(BACKFILL_PAUSE).await;
+            }
             Ok(Ok(Indexed::Idle)) => {
+                if let Some((started, cards)) = catch_up.take() {
+                    tracing::info!(
+                        cards,
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "recall index caught up"
+                    );
+                }
                 let _ = tokio::time::timeout(INDEX_IDLE_POLL, written.notified()).await;
             }
             Ok(Ok(Indexed::Unavailable)) => return,
@@ -371,8 +388,125 @@ fn index_one(store: &Store, source: &Source) -> Result<Indexed, StoreError> {
     let Some(vector) = model.embed(&text) else {
         return Ok(Indexed::Unavailable);
     };
-    store.finish_recall_vector(&job, &vector)?;
-    Ok(Indexed::Card)
+    let inserted = store.finish_recall_vector(&job, &vector)?;
+    Ok(Indexed::Card { inserted })
+}
+
+#[cfg(all(test, feature = "server"))]
+#[test]
+fn recall_startup_logs_the_model_and_first_catch_up_once() {
+    use crate::db::migrations::DEFAULT_GROUP_ID;
+    use crate::domain::ids::{AgentId, MessageId, RunId};
+
+    thread_local! {
+        static BLOCKING_LOGS: std::cell::OnceCell<tracing::dispatcher::DefaultGuard> =
+            const { std::cell::OnceCell::new() };
+    }
+
+    let missing = tempfile::tempdir().unwrap();
+    let model = Path::new(env!("CARGO_MANIFEST_DIR")).join(MODEL_FOLDER);
+    for (path, old_cards, available) in
+        [(missing.path(), 2, false), (&model, 2, true), (&model, 0, true)]
+    {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("guac.db")).unwrap();
+        let conn = store.conn().unwrap();
+        let agent = AgentId::new().to_string();
+        conn.execute(
+            "INSERT INTO agents (id, name, avatar, color, model, system_prompt, lifecycle,
+                                 created_at, updated_at, group_id)
+             VALUES (?1, 'Anna', 'orb', '#7fb069', 'test', '', 'active', 1, 1, ?2)",
+            rusqlite::params![agent, DEFAULT_GROUP_ID],
+        )
+        .unwrap();
+        let write_card = || {
+            conn.execute(
+                "INSERT INTO recall_cards (run_id, agent_id, group_id, message_id, said, headline, said_at)
+                 VALUES (?1, ?2, ?3, ?4, 'The plumber is named Ivo.', 'Noted.', 1)",
+                rusqlite::params![RunId::new().to_string(), agent, DEFAULT_GROUP_ID, MessageId::new().to_string()],
+            )
+            .unwrap();
+        };
+        let vectors = || {
+            conn.query_row("SELECT count(*) FROM recall_vectors", [], |row| row.get::<_, usize>(0))
+                .unwrap()
+        };
+        for _ in 0..old_cards {
+            write_card();
+        }
+        conn.execute_batch(
+            "DELETE FROM recall_vector_jobs;
+             UPDATE recall_vector_backfill SET before_id=(SELECT coalesce(max(id), 0) FROM recall_cards);",
+        )
+        .unwrap();
+
+        let log_path = root.path().join("host.log");
+        let logs = || std::fs::read_to_string(&log_path).unwrap();
+        let dispatch = tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_env_filter("guac=info,warn")
+                .with_writer(std::fs::File::create(&log_path).unwrap())
+                .with_ansi(false)
+                .with_target(false)
+                .without_time()
+                .finish(),
+        );
+        let blocking = dispatch.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .on_thread_start(move || {
+                BLOCKING_LOGS.with(|guard| {
+                    guard.get_or_init(|| tracing::dispatcher::set_default(&blocking));
+                });
+            })
+            .build()
+            .unwrap();
+        tracing::dispatcher::with_default(&dispatch, || {
+            runtime.block_on(async {
+                let source = Arc::new(Source::Override { path: path.into(), slot: Box::default() });
+                let mut indexer = std::pin::pin!(index(store.clone(), source));
+                let first = tokio::time::timeout(INDEX_IDLE_POLL * 2, &mut indexer).await;
+                let logged = logs();
+                if !available {
+                    first.unwrap();
+                    assert_eq!(vectors(), 0);
+                    assert_eq!(
+                        logged
+                            .matches("WARN local recall model unavailable; using word search")
+                            .count(),
+                        1,
+                        "{logged}"
+                    );
+                    assert!(!logged.contains("local recall model loaded"), "{logged}");
+                    assert!(!logged.contains("recall index caught up"), "{logged}");
+                    return;
+                }
+
+                assert!(first.is_err());
+                assert_eq!(vectors(), old_cards);
+                let milestones: Vec<_> = logged
+                    .lines()
+                    .filter_map(|line| line.trim_start().split_once(" elapsed_ms="))
+                    .collect();
+                assert_eq!(milestones.len(), 2, "{logged}");
+                assert_eq!(milestones[0].0, "INFO local recall model loaded");
+                assert_eq!(
+                    milestones[1].0,
+                    format!("INFO recall index caught up cards={old_cards}")
+                );
+                for (_, elapsed_ms) in milestones {
+                    assert!(elapsed_ms.parse::<u128>().is_ok(), "{logged}");
+                }
+
+                write_card();
+                store.recall_written().notify_one();
+                assert!(tokio::time::timeout(INDEX_IDLE_POLL * 2, &mut indexer).await.is_err());
+                assert_eq!(vectors(), old_cards + 1);
+                assert_eq!(logs(), logged);
+            });
+        });
+    }
 }
 
 #[cfg(all(test, feature = "server"))]
