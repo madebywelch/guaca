@@ -313,6 +313,8 @@ export function SettingsPage({ request, onSection, notices }: Props) {
   );
   const [busy, setBusy] = useState(false);
   const [macAccess, setMacAccess] = useState<NotificationAccess | null>(null);
+  const [notificationHelp, setNotificationHelp] = useState(false);
+  const insecureBrowser = !desktop && window.isSecureContext === false;
   const [attending, setAttending] = useState<keyof Attention | null>(null);
   const [pushUrl, setPushUrl] = useState("");
   const [pushToken, setPushToken] = useState("");
@@ -1703,6 +1705,10 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                     type="button"
                     className="btn"
                     onClick={async () => {
+                      if (insecureBrowser) {
+                        setNotificationHelp(true);
+                        return;
+                      }
                       const { notifyOperator } = await import("../lib/ipc");
                       const sent = await notifyOperator("Guaca", TEST_NOTIFICATION);
                       const access = desktop
@@ -1740,12 +1746,17 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                   >
                     Send a test notification
                   </button>
-                  {!macAccess && (
+                  {notificationHelp ? (
+                    <p className="hint" role="status" style={{ marginTop: "0.4rem" }}>
+                      Browser notifications need HTTPS. Check For you for updates.
+                      {settings?.delivery && " You can also set up phone notifications below."}
+                    </p>
+                  ) : !insecureBrowser && !macAccess ? (
                     <p className="hint" style={{ marginTop: "0.4rem" }}>
                       The only way to find out whether this machine will show them.
                       {!desktop && " In a browser, this is also where it asks for permission."}
                     </p>
-                  )}
+                  ) : null}
                 </div>
 
                 {settings?.delivery && (

@@ -530,6 +530,7 @@ class World:
         self.secrets: list[str] = []
         self.shots = 0
         self.page_errors: list[str] = []
+        self.console_errors: list[str] = []
         self.events: list[dict] = []
         self.egress = Egress(self.evidence / "egress.jsonl")
         self.browser_egress = Egress(self.evidence / "browser-egress.jsonl")
@@ -555,13 +556,19 @@ class World:
         if browser:
             self.open_browser()
 
-    def open_browser(self) -> Browser:
+    def open_browser(self, *, hostname: str | None = None) -> Browser:
         if self.browser:
             self.browser.close()
+        invitation = self.host.invitation
+        flags = []
+        if hostname:
+            invitation = invitation.replace("127.0.0.1", hostname, 1)
+            flags = [f"--host-resolver-rules=MAP {hostname} 127.0.0.1",
+                     f"--proxy-bypass-list={hostname}"]
         self.browser = Browser(self.scratch / f"browser-{self.host.starts}/profile",
-                               proxy=self.browser_egress.address)
+                               proxy=self.browser_egress.address, flags=flags)
         self.browser.listen(self._on_page)
-        self.browser.open(self.host.invitation)
+        self.browser.open(invitation)
         until("the page loads and the token is exchanged",
               lambda: self.browser and "#token=" not in (self.browser.evaluate("location.href") or "#token=")
               and admitted(self.browser), 60)
@@ -588,6 +595,11 @@ class World:
             details = params.get("exceptionDetails") or {}
             text = (details.get("exception") or {}).get("description") or details.get("text") or "exception"
             self.page_errors.append(text.splitlines()[0][:300])
+        elif method == "Runtime.consoleAPICalled" and params.get("type") == "error":
+            self.console_errors.append(" ".join(
+                str(arg.get("value", arg.get("description", ""))) for arg in params.get("args", []))[:300])
+        elif method == "Log.entryAdded" and params["entry"]["level"] == "error":
+            self.console_errors.append(params["entry"]["text"][:300])
 
     def close(self) -> None:
         for stop in (lambda: self.browser and self.browser.close(), self.host.stop,

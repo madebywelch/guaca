@@ -18,6 +18,7 @@ import {
 import { useStore } from "../lib/store";
 import { BEFORE_RELOAD, desktop, isUnreachable } from "../lib/transport";
 import { asSentence, errorMessage, type Group } from "../lib/types";
+import { randomUuid } from "../lib/uuid";
 import { OnboardingProvider } from "./OnboardingProvider";
 
 interface Props {
@@ -253,7 +254,7 @@ export function Onboarding({
 
   const start = async () => {
     if (sending.current || !draft.brief.trim() || !group) return;
-    let next = { ...draft, key: draft.key ?? crypto.randomUUID() };
+    let next = { ...draft, key: draft.key ?? randomUuid() };
     setError("");
     setUnsaved(false);
     if (!keep(next)) return setUnsaved(true);

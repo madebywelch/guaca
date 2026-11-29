@@ -6063,6 +6063,15 @@ input[type="file"]:disabled {
   color: var(--muted);
 }
 
+.screen__clipboard {
+  padding: var(--space-2) var(--space-4);
+}
+
+.screen[data-full="true"] .screen__clipboard {
+  color: var(--stage-muted);
+  text-align: center;
+}
+
 .screen__state {
   font-size: var(--type-meta);
   color: var(--faint);
