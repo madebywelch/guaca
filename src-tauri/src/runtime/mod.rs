@@ -7900,6 +7900,7 @@ mod tests {
             widgets: vec![],
             attention: Default::default(),
             delivery: Default::default(),
+            interfaces: Default::default(),
         };
         let runtime =
             Runtime::new(store, LlmClient::new().unwrap(), config, OnDisk::under(dir.path()), sink);
@@ -8588,6 +8589,7 @@ mod tests {
             widgets: vec![],
             attention: Default::default(),
             delivery: Default::default(),
+            interfaces: Default::default(),
         };
         let runtime = Runtime::new(
             store,

@@ -117,6 +117,9 @@ export const RUST_COPY = [
   "src-tauri/src/push.rs",
   "src-tauri/src/notifications.rs",
   "src-tauri/src/db/decisions.rs",
+  "src-tauri/src/interfaces/mod.rs",
+  "src-tauri/src/interfaces/slack/blocks.rs",
+  "src-tauri/src/interfaces/slack/session.rs",
 ];
 
 export function rustCopy(source) {

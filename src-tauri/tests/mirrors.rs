@@ -474,6 +474,7 @@ async fn every_credential_vector_is_the_wording_the_runtime_writes() {
             widgets: vec![],
             attention: Default::default(),
             delivery: Default::default(),
+            interfaces: Default::default(),
         };
         let runtime = Runtime::new(
             store,

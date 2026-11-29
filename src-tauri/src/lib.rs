@@ -15,6 +15,7 @@ pub mod engine;
 pub mod eval;
 pub mod files;
 pub mod host;
+pub mod interfaces;
 pub mod ipc;
 pub mod kernel;
 pub mod llm;

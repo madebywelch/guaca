@@ -366,6 +366,35 @@ impl Store {
         link(&conn, scope, key)
     }
 
+    pub(crate) fn interface_links(&self, scope: &str) -> Result<Vec<(String, String)>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt =
+            conn.prepare("SELECT key,value FROM interface_links WHERE scope=?1 ORDER BY key")?;
+        let rows = stmt.query_map([scope], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub(crate) fn forget_interface_link(&self, scope: &str, key: &str) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "DELETE FROM interface_links WHERE scope=?1 AND key=?2",
+            params![scope, key],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn stage_interface_link(
+        &self,
+        scope: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "INSERT INTO interface_links (scope,key,value) VALUES (?1,?2,?3) ON CONFLICT (scope,key) DO NOTHING",
+            params![scope, key, value],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn remember_interface_link(
         &self,
         scope: &str,

@@ -477,12 +477,33 @@ impl Operator {
         Ok(self.0.store().operator_feed(after, now_ms())?)
     }
 
+    pub fn interface_links(&self) -> InterfaceLinks {
+        InterfaceLinks(self.0.store().clone())
+    }
+}
+
+#[derive(Clone)]
+pub struct InterfaceLinks(crate::db::Store);
+
+impl InterfaceLinks {
+    pub fn list(&self, scope: &str) -> Result<Vec<(String, String)>> {
+        Ok(self.0.interface_links(scope)?)
+    }
+
+    pub fn stage(&self, scope: &str, key: &str, value: &str) -> Result<()> {
+        Ok(self.0.stage_interface_link(scope, key, value)?)
+    }
+
+    pub fn forget(&self, scope: &str, key: &str) -> Result<()> {
+        Ok(self.0.forget_interface_link(scope, key)?)
+    }
+
     pub fn link(&self, scope: &str, key: &str) -> Result<Option<String>> {
-        Ok(self.0.store().interface_link(scope, key)?)
+        Ok(self.0.interface_link(scope, key)?)
     }
 
     pub fn remember(&self, scope: &str, key: &str, value: &str) -> Result<()> {
-        Ok(self.0.store().remember_interface_link(scope, key, value)?)
+        Ok(self.0.remember_interface_link(scope, key, value)?)
     }
 }
 
