@@ -197,6 +197,23 @@ describe("Composer", () => {
     expect(screen.getByRole("combobox", { name: "Write to Ines" })).toBeTruthy();
   });
 
+  it("draws no line of hints under the box while nothing is waiting", () => {
+    const ines = anAgent("Ines");
+    roster = [ines];
+    const { container } = render(
+      <Composer
+        placeholder="Write to Ines…"
+        group={CREW}
+        recipient={{ id: ines.id, name: ines.name }}
+        onRecipientChange={() => undefined}
+        onQuestions={() => false}
+        onSend={async () => undefined}
+      />,
+    );
+    expect(container.querySelector(".composer__foot")).toBeNull();
+    expect(container.textContent).not.toMatch(/to name an agent|next agent|search|questions/);
+  });
+
   it("leaves Tab alone when nothing is waiting", () => {
     render(<Composer placeholder="Write to Ines…" group={CREW} onSend={async () => undefined} />);
     expect(fireEvent.keyDown(screen.getByRole("combobox"), { key: "Tab" })).toBe(true);

@@ -174,6 +174,13 @@ export const BINDINGS: Binding[] = [
     fixed: true,
   },
   {
+    id: "name",
+    what: "Name an agent in what you write",
+    combo: { key: "@" },
+    where: "A conversation",
+    fixed: true,
+  },
+  {
     id: "mention",
     what: "Choose which agent to mention",
     combo: { key: "ArrowUp" },

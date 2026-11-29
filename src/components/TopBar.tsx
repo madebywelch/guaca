@@ -1,13 +1,11 @@
 import { IS_MAC } from "../lib/keybinds";
-import { APP_SETTINGS, groupsLabel } from "../lib/menu";
-import { useStore } from "../lib/store";
+import { APP_SETTINGS } from "../lib/menu";
 import { desktop } from "../lib/transport";
 import { Icon } from "./Icon";
 import { NewMenu } from "./NewMenu";
 
 export interface WindowActionsProps {
   onSearch: () => void;
-  onGroups: () => void;
   onSettings: () => void;
   onNewAgent: () => void;
   onNewGroup: () => void;
@@ -18,13 +16,11 @@ export const LIGHTS = desktop && IS_MAC;
 
 export function WindowActions({
   onSearch,
-  onGroups,
   onSettings,
   onNewAgent,
   onNewGroup,
   onOpenCafeteria,
 }: WindowActionsProps) {
-  const groups = useStore((state) => state.groups);
   return (
     <nav className="topbar__places" aria-label="Window">
       <button
@@ -35,15 +31,6 @@ export function WindowActions({
         onClick={onSearch}
       >
         <Icon name="search" />
-      </button>
-      <button
-        type="button"
-        className="topbar__button"
-        aria-label={groupsLabel(groups.length)}
-        title={groupsLabel(groups.length)}
-        onClick={onGroups}
-      >
-        <Icon name="group" />
       </button>
       <NewMenu onNewAgent={onNewAgent} onNewGroup={onNewGroup} onOpenCafeteria={onOpenCafeteria} />
       <button
