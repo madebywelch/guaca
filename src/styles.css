@@ -7690,6 +7690,64 @@ button.artifacts__version[aria-pressed="true"] {
   font-weight: var(--weight-regular);
 }
 
+.slack-settings {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.slack-settings__head,
+.slack-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.slack-settings__head {
+  justify-content: space-between;
+}
+
+.slack-settings__head > *,
+.slack-settings__status,
+.slack-settings > .settings__lede {
+  margin: 0;
+}
+
+.slack-settings__steps {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-inline-start: var(--space-7);
+  list-style: decimal;
+  font-size: var(--type-ui);
+  line-height: var(--lead-ui);
+}
+
+.slack-settings__link {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: var(--space-1);
+}
+
+.slack-settings__form {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.slack-settings__form > * {
+  margin: 0;
+}
+
+.slack-settings__code {
+  font-size: var(--type-title);
+  font-weight: var(--weight-strong);
+  font-variant-numeric: tabular-nums;
+}
+
 .settings-rows {
   border: 1px solid var(--rule);
   border-radius: var(--radius-card);

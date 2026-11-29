@@ -17,11 +17,18 @@ const REST: Duration = Duration::from_secs(1);
 
 pub const RECLAIM_MS: i64 = 15_000;
 
+#[derive(Clone, Copy)]
+struct DeliveryPlan<'a> {
+    push: Option<Content>,
+    notify: Option<&'a str>,
+}
+
 impl Runtime {
     pub(super) fn start_dispatcher(&self, _: &PickedUp) {
         let runtime = self.clone();
         let written = self.inner.store.outbox_written();
         self.inner.handle.spawn(async move {
+            let mut pruning = tokio::time::interval(TICK);
             loop {
                 runtime.dispatch_deliveries(now_ms());
                 runtime.push_deliveries(now_ms()).await;
@@ -34,6 +41,11 @@ impl Runtime {
                     }
                 };
                 tokio::select! {
+                    _ = pruning.tick() => {
+                        if let Err(err) = runtime.inner.store.prune_operator_feed(now_ms()) {
+                            tracing::warn!(%err, "could not prune the operator feed");
+                        }
+                    }
                     _ = written.notified() => {}
                     _ = tokio::time::sleep(wait.clamp(REST, TICK)) => {}
                 }
@@ -56,14 +68,17 @@ impl Runtime {
         let config = self.config();
         let attention = config.attention;
         let presence = self.inner.clients.lock().presence(now);
-        let pushing = (matches!(presence, Presence::Away) && config.delivery.is_on())
-            .then_some(config.delivery.content);
+        let away = matches!(presence, Presence::Away);
+        let plan = DeliveryPlan {
+            push: (away && config.delivery.is_on()).then_some(config.delivery.content),
+            notify: away.then_some(config.delivery.link_base.as_str()),
+        };
         let mut offered = 0;
         let mut closed = HashSet::new();
         for row in due {
             if let Some(batch) = &row.batch_id {
                 if closed.insert(batch.clone()) {
-                    match self.close_gathering(batch, &attention, &presence, pushing, now) {
+                    match self.close_gathering(batch, &attention, &presence, plan, now) {
                         Ok(more) => offered += more,
                         Err(err) => tracing::warn!(%err, "could not close a gathering"),
                     }
@@ -75,7 +90,7 @@ impl Runtime {
                 match decide(row.kind, row.agent_id, row.ended, look, &attention, &presence) {
                     Verdict::Deliver => {
                         let item = row.gathered();
-                        self.offer(&row.id, None, &item, row.kind, pushing, now).map(|sent| {
+                        self.offer(&row.id, None, &item, row.kind, plan, now).map(|sent| {
                             offered += usize::from(sent);
                         })
                     }
@@ -111,6 +126,7 @@ impl Runtime {
                 said.as_ref(),
                 count == 1,
                 row.created_at + EXPIRE_MS,
+                &delivery.link_base,
                 now,
             );
             if let Err(err) = settled {
@@ -124,7 +140,7 @@ impl Runtime {
         batch: &str,
         attention: &Attention,
         presence: &Presence,
-        pushing: Option<Content>,
+        plan: DeliveryPlan<'_>,
         now: i64,
     ) -> Result<usize, StoreError> {
         let store = &self.inner.store;
@@ -141,7 +157,7 @@ impl Runtime {
             return Ok(0);
         };
         let carried: Vec<String> = kept[1..].iter().map(|row| row.id.clone()).collect();
-        let offered = self.offer(&kept[0].id, Some(&carried), &item, kept[0].kind, pushing, now)?;
+        let offered = self.offer(&kept[0].id, Some(&carried), &item, kept[0].kind, plan, now)?;
         Ok(usize::from(offered))
     }
 
@@ -151,13 +167,15 @@ impl Runtime {
         carried: Option<&[String]>,
         item: &Gathered,
         kind: Kind,
-        pushing: Option<Content>,
+        plan: DeliveryPlan<'_>,
         now: i64,
     ) -> Result<bool, StoreError> {
         let count = carried.map_or(1, |carried| carried.len() + 1);
-        let said = pushing.map(|content| push::say(kind, item, count, content));
+        let said = plan.push.map(|content| push::say(kind, item, count, content));
         let store = &self.inner.store;
-        let Some(delivery) = store.offer_delivery(id, carried, item, said.as_ref(), now)? else {
+        let Some(delivery) =
+            store.offer_delivery(id, carried, item, said.as_ref(), plan.notify, now)?
+        else {
             return Ok(false);
         };
         let Delivery { id, kind, title, body, target, created_at } = delivery;

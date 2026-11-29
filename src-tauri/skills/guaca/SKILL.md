@@ -91,6 +91,7 @@ The operator edits them in **Settings**:
   agent is waiting, contrast, the typeface, the face and size replies are
   read in, interface size and how agents are drawn. Kept per window.
 - **Notifications**: what may interrupt the operator. Kept per window.
+- **Interfaces**: connect or disconnect the operator’s own Slack app.
 - **Shortcuts**: every key the app answers to.
 - **Skills**: the operator's own skills, which every group can read, and
   skills.sh, where the operator browses and adds skills other people wrote.

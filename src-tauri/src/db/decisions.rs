@@ -41,6 +41,14 @@ fn one(conn: &rusqlite::Connection, id: DecisionId) -> Result<WorkDecision, Stor
     .ok_or_else(|| invalid("Question not found. Refresh For you."))
 }
 
+fn filed_run(conn: &rusqlite::Connection, id: DecisionId) -> Result<Option<RunId>, StoreError> {
+    let run: Option<String> =
+        conn.query_row("SELECT filed_run FROM decisions WHERE id=?1", [id.to_string()], |row| {
+            row.get(0)
+        })?;
+    run.map(|raw| raw.parse().map_err(|_| invalid("Invalid stored run id."))).transpose()
+}
+
 impl Store {
     pub fn decisions(&self, agent: Option<AgentId>) -> Result<Vec<WorkDecision>, StoreError> {
         let conn = self.conn()?;
@@ -53,6 +61,28 @@ impl Store {
             .query_map([agent.map(|id| id.to_string())], row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(results)
+    }
+
+    pub(crate) fn operator_decision(
+        &self,
+        id: DecisionId,
+    ) -> Result<Option<WorkDecision>, StoreError> {
+        let conn = self.conn()?;
+        Ok(conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM decisions d WHERE d.id=?1"),
+                [id.to_string()],
+                row,
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn operator_decision_run(
+        &self,
+        id: DecisionId,
+    ) -> Result<Option<RunId>, StoreError> {
+        let conn = self.conn()?;
+        filed_run(&conn, id)
     }
 
     pub fn request_decision(
@@ -102,6 +132,7 @@ impl Store {
             return Ok(None);
         }
         super::outbox::withdraw_ref(&tx, &id.to_string())?;
+        super::operator::closed(&tx, &id.to_string(), crate::operator::Answered::Lapsed)?;
         let filed = file_in(
             &tx,
             approval.agent_id,
@@ -217,7 +248,11 @@ fn file_in(
                 params![id.to_string(), run.to_string()],
             )?;
     }
-    one(tx, id)
+    let result = one(tx, id)?;
+    if result.status == DecisionStatus::Pending {
+        super::operator::decision_change(tx, &result, filed_run(tx, id)?)?;
+    }
+    Ok(result)
 }
 
 fn deliver_in(
@@ -271,10 +306,29 @@ impl Store {
         expected_updated_at: Option<i64>,
         now: i64,
     ) -> Result<(WorkDecision, Envelope), StoreError> {
+        self.answer_decision_in(
+            _runs,
+            id,
+            answer,
+            resume,
+            crate::operator::DecisionRoute { expected_updated_at, conversation: None },
+            now,
+        )
+    }
+
+    pub(crate) fn answer_decision_in<T>(
+        &self,
+        _runs: &RunGuard<'_, T>,
+        id: DecisionId,
+        answer: &str,
+        resume: bool,
+        route: crate::operator::DecisionRoute<'_>,
+        now: i64,
+    ) -> Result<(WorkDecision, Envelope), StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let decision = one(&tx, id)?;
-        if expected_updated_at.is_some_and(|stamp| stamp != decision.updated_at) {
+        if route.expected_updated_at.is_some_and(|stamp| stamp != decision.updated_at) {
             return Err(invalid("This question changed while you were reading it. Review it again before answering."));
         }
         let answer = if resume {
@@ -312,7 +366,13 @@ impl Store {
         }
         let answer = answer.to_string();
         let message = deliver_in(&tx, &decision, &answer, parts, None, now)?;
+        if let Some(conversation) = route.conversation {
+            super::operator::route(&tx, message.run_id, conversation)?;
+        }
         let result = one(&tx, id)?;
+        if !resume {
+            super::operator::decision_change(&tx, &result, None)?;
+        }
         tx.commit()?;
         Ok((result, message))
     }
@@ -373,6 +433,9 @@ impl Store {
             return Err(invalid("No matching decision in that state belongs to you. List your decisions before updating one."));
         }
         let result = one(&tx, id)?;
+        if status == DecisionStatus::Withdrawn {
+            super::operator::decision_change(&tx, &result, None)?;
+        }
         tx.commit()?;
         Ok(result)
     }
