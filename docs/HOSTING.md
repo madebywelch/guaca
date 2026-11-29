@@ -418,12 +418,16 @@ Plugin sign-in registers its callback dynamically, subject to the vendor's
 redirect rules. HTTPS reverse proxies provide an HTTPS callback; an SSH port
 forward provides the local HTTP callback described below.
 
-Account sign-in uses the fixed `guaca-desktop` client at guaca.bot. Its current
-registrations allow the loopback paths, not arbitrary remote hostnames. A
-reachable `/v1/oauth/callback` route does not itself authorize that URL with
-guaca.bot. The service must accept it before sign-in can complete.
-`tests/account.rs` checks the served flow against a scripted service; it does
-not establish acceptance of a production hostname.
+Account sign-in from a loopback callback uses the fixed `guaca-desktop`
+client at guaca.bot, as it always has. A host whose callback is anywhere else
+signs in as `guaca-remote`, whose only registered callback is guaca.bot's own
+`/remote` page. That page names the host's address, and only when the person
+presses Connect does it send the browser on to `/v1/oauth/callback` with the
+code, which is worthless without the verifier the host kept. No host address
+is ever registered with guaca.bot. [The account](ACCOUNT.md#a-host-on-another-computer)
+has the reasoning; `tests/account.rs` checks the host half against a scripted
+service, and guaca-bot's `scripts/remote-signin.mjs` runs the whole flow
+against a real `guacad` and the Worker in wrangler's local mode.
 
 ## The desktop app can show a box, and the menu bar follows
 
@@ -568,18 +572,6 @@ runtime, every command, the transcript, the desk, the flow board, the
 schedule, the compost and the plugins that were signed in before the move.
 What it does not have yet:
 
-- **Account sign-in at an unregistered remote hostname.** Settings → Account
-  cannot complete sign-in when guaca.bot rejects the host's callback, typically
-  with `invalid_redirect`. This also prevents connecting account-backed Google
-  tools there; conversations and device-code sign-ins remain usable.
-  The exact HTTPS callback must be accepted by the account service. Local
-  Docker callbacks use
-  `http://127.0.0.1:<port>/v1/oauth/callback`; guaca-bot migration 0005 registers
-  that path with native loopback port matching. A browser using `localhost`
-  returns to `127.0.0.1` for OAuth. A VPS reached through a local SSH forward
-  can use that same registered pattern while the tunnel is open, provided
-  `GUACA_ORIGIN` does not override it with another origin. VPS hosting alone
-  does not make the callback fail.
 - **Managed compute spaces.** Provisioning, billing, ownership, automatic
   connection discovery, and account-to-workspace authorization are next-phase
   work. Registering individual VPS or Tailnet callbacks is not the planned
@@ -883,8 +875,10 @@ fast-forwards the current branch when possible; `--no-pull` uses the checkout
 as it stands. It preserves the original workspace. When Docker is ready, it
 embeds the host image for that commit in the app: the main channel's digest
 when the commit is published, which any Docker can download, or else a local
-build tagged `guacad:<commit>`, which only exists on the Mac that built it. It
-does not start a backend during installation. Without Docker, installation
+build tagged `guacad:<commit>`, which only exists on the Mac that built it. The
+built-in browser is embedded the same way: the digest in `GUACA_BROWSER_IMAGE`
+when one is exported, or else a local build of `deploy/browser` tagged
+`guaca-browser:<commit>`. It does not start a backend during installation. Without Docker, installation
 still produces a client for remote hosts.
 
 On first launch choose **On this Mac** or **Remote host**. Local setup detects
@@ -1141,3 +1135,133 @@ refuses to downgrade a host with a newer labeled release. The latest update's
 backup is kept and every earlier one removed; on a box the updater also removes
 host images other than the running one and the one before it, which is what
 that backup restores with.
+
+## A Guaca space on Fly
+
+A space is one Fly Machine (a small virtual machine on Fly.io) running the
+published `guacad` image, pinned by digest, with one 10 GB volume at
+`/var/lib/guaca`. It is a Fly app of its own, created on a private network
+of its own: Fly's private network otherwise spans the whole organization,
+and one space must never reach another. Nothing is shared between spaces.
+It stays on with nobody at a window, and answers at `https://<name>.fly.dev`
+in a browser, on a phone, and in the Mac app as a remote host.
+
+`deploy/space/space.sh` makes and keeps one, through the Fly Machines API:
+
+```sh
+export FLY_API_TOKEN=...          # fly tokens create org; left out, the flyctl login is used
+deploy/space/space.sh create my-space --dry-run    # every call, and none made
+deploy/space/space.sh create my-space              # prints the invitation on the terminal
+deploy/space/space.sh invite my-space              # the invitation again, on this terminal only
+deploy/space/space.sh status my-space
+deploy/space/space.sh update my-space              # newest main; --release 0.5.1 for a release
+deploy/space/space.sh destroy my-space --confirm my-space
+```
+
+`create` checks the signature of the build it installs with the key the
+updater uses (`main-keys.pub`, or `release-keys.pub` with `--release`),
+saves a generated token as a Fly secret, not in the machine's config, and
+can be run again: it makes no second machine or volume and never replaces
+the token. The invitation is the space's password and is shown on the
+terminal only; with no terminal it is not shown, and `invite` shows it later.
+A Fly app name is global, so a name another organization owns is refused as
+taken.
+`GUACA_SPACE=1` on the machine is the one setting that makes a host a space.
+It keeps the token out of the log, which on Fly is kept by Fly, and the Host
+panel says the space is updated for you instead of offering an update or
+instructions that cannot work there. A space without `GUACA_TOKEN` refuses to
+start rather than print one.
+
+The machine starts as root only to give the volume to `guaca`, then runs
+`guacad` as `guaca` through `setpriv`: a fresh Fly volume may be owned by root,
+and the image runs as an unprivileged user.
+
+**Updates.** There is no Docker socket on Fly, so `guaca-updater` cannot run
+there. `update` stops the machine (the host puts its work down), snapshots the
+volume, replaces the image by digest, starts the machine again (Fly leaves a
+stopped machine stopped when its config changes) and waits for `/health` to
+report the new build. `--force` does all of that for the image already running.
+If the new build does not answer, the workspace the new build left is kept, the snapshot
+is restored into a new volume, and the previous image runs on that copy: an
+older build never runs on a volume a newer one may have migrated, which
+`guacad` itself also refuses. An update to an older version than the running
+one is refused before anything stops.
+
+**What a space does not have yet.** No built-in browser: the browser sidecar
+needs Docker beside the host, so a space reports no `localBrowser`, the
+Browser panel is not offered without a Kernel key, and an agent that tries
+`browse` is told plainly it has none, at once. A Kernel key in Settings gives
+it a hosted browser, and an E2B key a computer, as on any box. A browser of its
+own would be a second Machine running `deploy/browser` in the same app, so on
+the same private network, named in `GUACA_BROWSER`; its isolation is proven
+with Docker's seccomp profile and network rules today, and has not been
+rebuilt for a Fly Machine. Account sign-in works from a space as from any host
+reached over the network: guaca.bot shows the space's `fly.dev` address on its
+approval page and sends the browser back only after the person agrees.
+
+### Measured, and the size chosen
+
+Measured on 2026-11-27 with Docker 29.7 on a 4 vCPU, 8 GB amd64 Linux host,
+for the newest main build (`7ec6763`, digest `ab7179ef…`) and release 0.5.1
+(digest `1701f4ea…`); the two agree within noise.
+
+| | main `7ec6763` | 0.5.1 |
+|---|---|---|
+| Compressed image, amd64 and arm64 | 212 and 211 MiB | 212 and 211 MiB |
+| Unpacked file system | 545 MiB | 544 MiB |
+| Start to a passing `/health`, fresh volume, three runs | 0.35 to 0.76 s | 0.43 to 1.03 s |
+| `guacad` resident memory, idle | 11.8 MiB | 11.6 MiB |
+| Five agents hired, idle | 12.8 MiB | 12.5 MiB |
+| After one turn each for five agents, scripted model | 16.2 MiB | 16.1 MiB |
+| One `claude -p` with no sign-in, container peak | 139 MiB | 139 MiB |
+| Installing and starting one `npx` connector, container peak | 251 MiB | not run |
+
+A turn against a real model was not measured: the OpenRouter key this was
+measured with had expired. The daemon's own memory hardly moves with a turn,
+since a turn is network I/O; what grows is the programs it starts, the
+`claude` program and connectors run with `npx`, which are a few hundred MiB
+each while they run. So a space is `shared-cpu-1x` with 1 GB and 512 MB of
+swap, not the 2 GB first guessed: the daemon fits in 256 MB, but one `claude`
+turn and two connectors would not fit in 512 MB.
+
+On Fly on 2026-11-28, a space idle in `iad` with an empty workspace used 148 to
+156 MiB of the 965 MiB Fly's metrics report, the kernel and Fly's init
+included, with `guacad` at 11 MiB resident: the measured size holds.
+
+At Fly's prices on 2026-11-27 (`iad`, 30 days always on), that is $6.70 for
+the machine and $1.50 for the volume (10 GB at $0.15), $8.20 a month. Shared
+IPv4 and IPv6 are free, snapshots are free up to 10 GB stored, and outbound
+data is $0.02 a GB.
+
+### Proving a space without Fly
+
+`deploy/space/space.test.py`, in `ci.sh scripts`, runs the script against a
+stand-in for the Machines API: every `--dry-run`, an idempotent `create`, the
+masked token, the refusal when a token reaches several organizations, a Fly
+error said plainly, an update that is undone, and `destroy`.
+
+`deploy/space/prove.py` runs an image in Docker configured exactly as
+`create` configures the Machine, read from its `--dry-run`: the same
+environment, entry point and user, memory and swap, volume path and port, a
+volume that starts owned by root, and no Docker socket, behind a TLS proxy
+for `space-proof.fly.dev`. It checks `/health`, a wrong token, the invitation
+in headless Chromium with a Secure cookie and a live event socket, the Mac
+app's calls and event socket from `tauri://localhost`, a first task finished
+under For you, a log with no token, the Host panel, the missing
+browser, and the work still there after the container is replaced. It needs
+Docker and Chromium, spends nothing, and is not in CI: the images job would
+need the AppArmor setting the end-to-end job sets for Chromium, and a change
+to the workflows waits for the owner.
+
+```sh
+IMAGE=guacad:$(git rev-parse --short=7 HEAD) deploy/space/prove.py
+```
+
+What only Fly can show, `prove.py --live <name>` checks on a running space:
+the certificate, `/health` through Fly's proxy and Fly's own check, `guacad`
+running as `guaca`, a wrong token refused and the space's own admitted, the
+event socket over wss, the volume mounted and owned by `guaca`, data kept
+through a restart and an `update --force`, no token in Fly's logs, and no reach
+to or from another app in the organization, tried with a throwaway app it
+destroys at once. It needs the token `space.sh` uses, and leaves the workspace
+as it found it.

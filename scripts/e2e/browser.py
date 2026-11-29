@@ -80,7 +80,8 @@ def split_frames(buffer: bytes) -> tuple[list[bytes], bytes]:
 
 class Browser:
 
-    def __init__(self, profile: Path, binary: str | None = None, proxy: str | None = None) -> None:
+    def __init__(self, profile: Path, binary: str | None = None, proxy: str | None = None,
+                 flags: list[str] | None = None) -> None:
         binary = binary or find_chromium()
         if not binary:
             raise BrowserError("no Chromium found; install one or set GUACA_VERIFY_CHROMIUM")
@@ -118,6 +119,7 @@ class Browser:
         ]
         if proxy:
             args.insert(1, f"--proxy-server={proxy}")
+        args[1:1] = flags or []
         if os.geteuid() == 0:
             args.insert(1, "--no-sandbox")
         self.log = profile.parent / "chromium.log"
@@ -337,6 +339,16 @@ class Browser:
                   {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})
 
     def viewport(self, width: int, height: int) -> None:
+        self.send("Emulation.setDeviceMetricsOverride",
+                  {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})
+
+    def phone(self, width: int, height: int) -> None:
+        self.send("Emulation.setDeviceMetricsOverride",
+                  {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": True})
+        self.send("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 1})
+
+    def desktop(self, width: int, height: int) -> None:
+        self.send("Emulation.setTouchEmulationEnabled", {"enabled": False})
         self.send("Emulation.setDeviceMetricsOverride",
                   {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})
 
