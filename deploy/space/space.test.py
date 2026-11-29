@@ -213,7 +213,7 @@ class Fly:
                 machine["config"] = body["config"]
                 machine["cordoned"] = body.get("skip_service_registration", False)
                 if machine["state"] == "stopped":
-                    machine["state"] = "replacing"
+                    machine["state"] = "replacing" if body.get("skip_launch") else "started"
                 machine["version"] = "v" + str(int(machine["version"][1:]) + 1)
                 return 200, self.machine(app, rest[1])
             answer = self.machine(app, rest[1])
@@ -399,6 +399,12 @@ def dry_runs(run: Run) -> None:
 
 def against_fly(run: Run) -> None:
     fly = run.fly
+
+    def routing_restored(mid: str) -> bool:
+        base = f"/v1/apps/test-space/machines/{mid}/"
+        return [c["path"] for c in fly.calls if c["method"] == "POST"
+                and c["path"] in (base + "cordon", base + "uncordon")] == [base + "cordon", base + "uncordon"]
+
     missing = run("create", "test-space", FLY_API_TOKEN="")
     check("without FLY_API_TOKEN, create says how to get one",
           missing.returncode != 0 and "fly tokens create org" in missing.stderr, missing.stderr)
@@ -514,6 +520,17 @@ def against_fly(run: Run) -> None:
     check("updating to what runs already changes nothing", same.returncode == 0 and "Nothing to do" in same.stdout,
           same.stdout + same.stderr)
 
+    release_root = run.scratch / "releases"
+    assets = release_root / "download/v0.5.2"
+    assets.mkdir(parents=True)
+    signed = json.loads(run.feed.read_text())
+    (assets / "guaca-release.json").write_bytes(base64.b64decode(signed["manifest"]))
+    (assets / "guaca-release.json.sig").write_text(signed["signature"])
+    released = run("update", "test-space", "--release", "0.5.2", GUACA_RELEASES=release_root.as_uri(),
+                   GUACA_RELEASE_KEYS=str(run.keys))
+    check("update still accepts a signed release", released.returncode == 0 and "already runs Guaca 0.5.2" in released.stdout,
+          released.stdout + released.stderr)
+
     before = len(snapshots)
     forced = run("update", "test-space", "--force")
     check("update --force snapshots and swaps the image it already runs", forced.returncode == 0
@@ -539,7 +556,8 @@ def against_fly(run: Run) -> None:
           and restored[0]["from"] == app["volumes"][old_volume]["snapshots"][-1]["id"], (now, restored))
     check("the workspace the failed build left is kept", old_volume in app["volumes"] and old_volume in out)
     check("health failure restores the service settings from create",
-          now["config"]["services"] == services and not now["cordoned"] and not now["lease"])
+          routing_restored(machine["id"]) and now["config"]["services"] == services and not now["cordoned"]
+          and not now["lease"])
     status = run("status", "test-space")
     check("status names the kept volume as left by a failed update", "left by a failed update" in status.stdout,
           status.stdout)
@@ -555,7 +573,7 @@ def against_fly(run: Run) -> None:
 
     def old_image_available() -> bool:
         return (now["config"]["image"] == NEWER and now["config"]["services"] == services and now["state"] == "started"
-                and not now["cordoned"] and not now["lease"])
+                and routing_restored(now["id"]) and not now["cordoned"] and not now["lease"])
 
     now["cordoned"] = True
     off = run("status", "test-space")
@@ -576,6 +594,7 @@ def against_fly(run: Run) -> None:
           woke.returncode != 0 and "old image is still running" in woke.stderr and not fly.app_calls("POST", machine_path)
           and old_image_available(), woke.stderr)
 
+    fly.calls.clear()
     fly.refuse[("POST", machine_path)] = (422, "image not found")
     refused = run("update", "test-space", GOOD)
     fly.refuse.clear()
@@ -583,12 +602,14 @@ def against_fly(run: Run) -> None:
           refused.returncode != 0 and "Fly refused to replace the image" in refused.stderr and old_image_available(),
           refused.stderr)
 
+    fly.calls.clear()
     fly.refuse[("POST", snapshot_path)] = (422, "snapshot unavailable")
     refused = run("update", "test-space", GOOD)
     fly.refuse.clear()
     check("snapshot refusal starts the old image and turns wake-ups back on",
           refused.returncode != 0 and "snapshot unavailable" in refused.stderr and old_image_available(), refused.stderr)
 
+    fly.calls.clear()
     fly.snapshot_pending = True
     timed_out = run("update", "test-space", GOOD, GUACA_SPACE_SNAPSHOT_WAIT="1")
     check("snapshot timeout starts the old image and turns wake-ups back on",
