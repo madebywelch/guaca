@@ -109,6 +109,21 @@ export function ChannelView({
 
   useLayoutEffect(pin, [pin, channel, reading]);
 
+  useLayoutEffect(() => {
+    const scroll = pane.current?.querySelector<HTMLElement>(
+      ".pane__body:not([hidden]) > .pane__scroll:not([hidden])",
+    );
+    const body = scroll?.parentElement;
+    if (!scroll || !body) return;
+    const measure = () => {
+      body.style.setProperty("--column-gutter", `${scroll.offsetWidth - scroll.clientWidth}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, [view, reading]);
+
   const rows = useMemo(() => transcriptRows(messages ?? [], lookups), [messages, lookups]);
   const runs = useStore((s) =>
     s.runningKnown ? s.running.map((one) => one.runId).join(" ") : null,

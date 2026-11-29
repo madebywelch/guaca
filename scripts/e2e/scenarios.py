@@ -1544,6 +1544,24 @@ def scenario_handoff(w: World) -> None:
     })""")
     w.check("the person's text has equal padding on both sides of its bubble",
             padding and all(left == right for left, right in padding), observed=padding)
+    frame = ui.evaluate("[innerWidth, innerHeight]")
+    column = {}
+    for width, height in ((1280, 800), (900, 800), (575, 790)):
+        (ui.phone if width == 575 else ui.desktop)(width, height)
+        column[width] = ui.evaluate("""(async () => {
+          await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const edges = selector => {
+            const box = document.querySelector(selector)?.getBoundingClientRect();
+            return box?.width ? [box.left, box.right] : null;
+          };
+          return {card: edges('[role=log] .result'), composer: edges('.composer'),
+                  waiting: edges('.working'), stop: edges('.working__end')};
+        })()""", await_promise=True)
+    ui.desktop(*frame)
+    w.check("the composer shares the result card's edges and the waiting line stays inside them",
+            all(all(boxes.values()) and all(abs(a - b) <= 0.5 for a, b in zip(boxes["card"], boxes["composer"]))
+                and max(boxes["waiting"][1], boxes["stop"][1]) <= boxes["card"][1]
+                for boxes in column.values()), observed=column)
     fills = ui.evaluate("""(() => {
   const bubble = document.querySelector('.msg__bubble');
   let under = bubble.parentElement;
@@ -5151,6 +5169,7 @@ SCENARIOS: dict[str, Scenario] = {
         "under the running turn a status line says what it is doing, for how long, with Stop",
         "text outside the person's bubbles starts on at most two left edges",
         "the person's text has equal padding on both sides of its bubble",
+        "the composer shares the result card's edges and the waiting line stays inside them",
         "the person's turn sits in a bubble that stands apart from the page",
         "a turn scrolled under the tabs fades out instead of being cut by them",
         "the hand-off keeps to the six type roles, the control family and the radii in light and dark",
