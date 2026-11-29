@@ -286,6 +286,134 @@ fn cases() -> Vec<Case> {
     ]
 }
 
+const HELD_OUT: &[(&str, &str, &str)] = &[
+    (
+        "I take my espresso decaffeinated.",
+        "What can I order at the cafe without getting jittery?",
+        "decaffeinated",
+    ),
+    (
+        "Please get unscented detergent for me.",
+        "Which laundry soap won't smell of perfume?",
+        "unscented",
+    ),
+    (
+        "My optometrist is Dr. Samira Patel.",
+        "Who should I ring to get my eyes checked?",
+        "Samira Patel",
+    ),
+    ("Kieran is my landlord.", "Who do I pay rent to?", "Kieran"),
+    (
+        "Our wedding anniversary falls on October 23.",
+        "When should I book dinner to celebrate the day we got married?",
+        "October 23",
+    ),
+    (
+        "Subscriptions renew on the first Monday in March.",
+        "When are memberships billed again?",
+        "first Monday in March",
+    ),
+    (
+        "The spare keys are in the planter beside the porch.",
+        "How do I get into the house if I've locked myself out?",
+        "planter",
+    ),
+    (
+        "I left my bicycle at the Cedar Street library.",
+        "Where can I collect my bike?",
+        "Cedar Street",
+    ),
+    (
+        "Send purchase orders over $2,000 to Arjun for approval.",
+        "Who signs off on bigger procurement requests?",
+        "Arjun",
+    ),
+    (
+        "The staging database is refreshed each Thursday from a sanitized snapshot.",
+        "When does the test environment get a new copy of production data?",
+        "Thursday",
+    ),
+    (
+        "Use the blue template for invoices to overseas clients.",
+        "Which form should I use to bill international customers?",
+        "blue template",
+    ),
+    (
+        "The design team keeps approved logos in the Brand Vault.",
+        "Where are the official graphics for the company mark?",
+        "Brand Vault",
+    ),
+];
+
+const RECALL_NOTHING: &[&str] = &[
+    "Why do stars twinkle?",
+    "Explain photosynthesis.",
+    "How do penguins stay warm?",
+    "How many sides does a dodecagon have?",
+    "What causes the tides?",
+    "Tell me a joke about a pirate.",
+    "How does a violin make sound?",
+    "Why do volcanoes erupt?",
+];
+
+fn recalled(body: &serde_json::Value) -> &str {
+    body["messages"][0]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .split_once("## What the operator said before")
+        .map(|(_, text)| text.split("\n## ").next().unwrap_or_default())
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_held_out_score() {
+    let played = Played::default();
+    let stub = scripted(&played).await;
+    let h = harness_in_groups(&stub, SAME_GROUP, GuardLimits::default());
+    for (said, _, _) in HELD_OUT {
+        let run = h.runtime.send_from_human(h.id("Anna"), said).unwrap();
+        h.settle(run).await;
+    }
+
+    let mut found = 0;
+    let mut clean = 0;
+    for (question, needle) in HELD_OUT
+        .iter()
+        .map(|(_, q, n)| (*q, Some(*n)))
+        .chain(RECALL_NOTHING.iter().map(|q| (*q, None)))
+    {
+        let seen = stub.transcript.lock().len();
+        let run = h.runtime.send_from_human(h.id("Ben"), question).unwrap();
+        h.settle(run).await;
+        let transcript = stub.transcript.lock()[seen..]
+            .iter()
+            .find(|body| harness::speaker(body) == "Ben")
+            .cloned()
+            .expect("the scripted model received the question");
+        let text = recalled(&transcript);
+        let passed = match needle {
+            Some(needle) => {
+                let matched = text.contains(needle);
+                found += usize::from(matched);
+                matched
+            }
+            None => {
+                let empty = text.is_empty();
+                clean += usize::from(empty);
+                empty
+            }
+        };
+        println!("held-out: {} {question}", verdict(passed));
+        h.runtime.store().delete_channel_messages(h.id("Ben")).unwrap();
+    }
+    println!(
+        "held-out: {found} of {}, recall-nothing: {clean} of {}",
+        HELD_OUT.len(),
+        RECALL_NOTHING.len()
+    );
+    assert_eq!(clean, RECALL_NOTHING.len(), "unrelated questions must leave recall empty");
+}
+
 #[derive(Default)]
 struct Played {
     replies: Arc<parking_lot::Mutex<HashMap<String, (String, bool)>>>,
