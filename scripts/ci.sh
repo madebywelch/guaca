@@ -143,8 +143,14 @@ run_space() {
   export IMAGE="${IMAGE:-guacad:space-proof}"
   ./scripts/image.sh build
 
+  if [ -z "${BROWSER_IMAGE:-}" ]; then
+    step "The built-in browser image"
+    BROWSER_IMAGE=guaca-browser:space-proof
+    docker build -t "$BROWSER_IMAGE" deploy/browser
+  fi
+
   step "The image run as a Fly space, in Docker: every check in deploy/space/prove.py"
-  python3 deploy/space/prove.py
+  BROWSER_IMAGE="$BROWSER_IMAGE" python3 deploy/space/prove.py
 }
 
 case "${1:-all}" in

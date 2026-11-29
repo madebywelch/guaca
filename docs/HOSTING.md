@@ -1240,15 +1240,46 @@ older build never runs on a volume a newer one may have migrated, which
 `guacad` itself also refuses. An update to an older version than the running
 one is refused before anything stops.
 
-**What a space does not have yet.** No built-in browser: the browser sidecar
-needs Docker beside the host, so a space reports no `localBrowser`, the
-Browser panel is not offered without a Kernel key, and an agent that tries
-`browse` is told plainly it has none, at once. A Kernel key in Settings gives
-it a hosted browser, and an E2B key a computer, as on any box. A browser of its
-own would be a second Machine running `deploy/browser` in the same app, so on
-the same private network, named in `GUACA_BROWSER`; its isolation is proven
-with Docker's seccomp profile and network rules today, and has not been
-rebuilt for a Fly Machine. Account sign-in works from a space as from any host
+**The space's browser.** `create` also makes the built-in browser the Mac
+runs beside its host: `deploy/browser` on a second Machine, in an app of its
+own, `<name>-browser`, created on the space's private network. It has no
+volume, no public address and no token; its only address is a private one on
+that network, `<name>-browser.flycast`, which the host is given as
+`GUACA_BROWSER`. Nothing outside the network can reach it, and the network
+holds only the space. `--no-browser` leaves it out, and `create` run again
+without it adds it to a space that has none: it snapshots the volume and
+restarts the host once to tell it the address.
+
+It is a separate app, not a second Machine in the space's app, because a
+Fly service is offered on every address an app has, and the space's app has
+public ones: a browser there would be on the internet. In an app with only a
+private address, Fly's proxy still starts and stops it: it stops the
+Machine when no connection has been open for a few minutes, and starts it on
+the host's next connection. So the host holds no Fly credential at all, and
+nothing in the space can start, stop or change any Machine.
+
+The host waits for a stopped browser instead of saying it is being set up:
+`GUACA_SPACE=1` makes the browser at `GUACA_BROWSER` one that wakes on demand,
+so a `browse` keeps trying for up to 45 seconds while it starts, and asking
+whether it is ready does not wake it. Everywhere else a browser that does not
+answer is refused at once, as before.
+
+Fly's kernel has no `owner` match for iptables, which the browser's rules
+are written with. Where that match is missing the entrypoint writes the same
+rules for nftables, which matches on the user natively; where it works, as on
+a Mac, nothing changes. A Firecracker virtual machine stands in for the
+container's seccomp profile, and Chromium still builds its own sandbox. It
+resolves names through public resolvers (`1.1.1.1`, `8.8.8.8`), not the
+private network's, so it cannot even name another Machine.
+
+The browser image is not published yet, so `create` and `update` build
+`deploy/browser` from the checkout for `linux/amd64` with Docker and push it
+to the browser app's repository on Fly's registry, by digest.
+`GUACA_SPACE_BROWSER` names a built image instead. `update` rebuilds it after
+the host answers, which is how Chromium gets its security fixes, and
+`destroy` deletes both apps.
+
+Account sign-in works from a space as from any host
 reached over the network: guaca.bot shows the space's `fly.dev` address on its
 approval page and sends the browser back only after the person agrees.
 
@@ -1286,6 +1317,27 @@ the machine and $1.50 for the volume (10 GB at $0.15), $8.20 a month. Shared
 IPv4 and IPv6 are free, snapshots are free up to 10 GB stored, and outbound
 data is $0.02 a GB.
 
+**The browser's size.** Measured on 2026-11-29 in Docker with the Mac's flags,
+Chromium idle held 182 MiB. With a memory limit, 256 MB was killed opening a
+second heavy page, 384 MB lost a renderer, and 512 MB held BBC News, GitHub
+and Wikipedia open together with nothing killed. So the browser is
+`shared-cpu-1x` with 512 MB. On Fly the virtual machine sees 472 MB and
+guesses at overcommit, so with no swap V8 could not reserve its code range
+and every renderer died; 512 MB of swap, as the host has, fixed that. On Fly,
+opening a page used at most 197 MiB by Fly's metrics.
+
+On Fly in `iad`, from stopped, Chromium answers in about 18 seconds and the
+first page arrives in 23 to 26; the next page takes under a second. An agent's
+first `browse` from stopped took 25.7 seconds. Fly stopped an idle browser 5
+to 6 minutes after its last connection.
+
+At Fly's prices on 2026-11-29 (`iad`), the browser costs $3.69 for 30 days
+running, about half a cent an hour, and $0.15 a GB a month for its rootfs
+while stopped (about 0.8 GB, so about $0.12). With the host and volume
+($8.20): about $8.32 a month idle, about $8.47 at half an hour of use a day
+(counting the 5 minutes after each use, say an hour a day), and $11.89 always
+on. Private addresses and Fly's registry cost nothing today.
+
 ### Proving a space without Fly
 
 `deploy/space/space.test.py`, in `ci.sh scripts`, runs the script against a
@@ -1300,17 +1352,20 @@ volume that starts owned by root, and no Docker socket, behind a TLS proxy
 for `space-proof.fly.dev`. It checks `/health`, a wrong token, the invitation
 in headless Chromium with a Secure cookie and a live event socket, the Mac
 app's calls and event socket from `tauri://localhost`, a first task finished
-under For you, a log with no token, the Host panel, the missing
-browser, and the work still there after the container is replaced. It needs
-Docker and Chromium and spends nothing. CI runs it as its own job, the space
-job, against the daemon image built from the commit under test:
-`./scripts/ci.sh space` builds the image with `scripts/image.sh build` and then
-runs the proof. It is not in `ci.sh` with no argument, which runs inside a
-container that has no daemon to hand.
+under For you, a log with no token, the Host panel, and the work still there
+after the container is replaced. A space created with `--no-browser` tells an
+agent that a browser is unavailable. In a space with a browser, an agent reads
+a page through it. The browser cannot reach the host's port or volume, and
+the front door, the model relay and another container on the space's network
+cannot reach the browser.
+
+The proof needs Docker and Chromium. `./scripts/ci.sh space` builds the daemon
+and browser images from the checkout and runs the proof. CI runs this as the
+space job. To use images already built, pass their tags to `prove.py`.
 
 ```sh
 ./scripts/ci.sh space
-IMAGE=guacad:$(git rev-parse --short=7 HEAD) deploy/space/prove.py
+IMAGE=guacad:$(git rev-parse --short=7 HEAD) BROWSER_IMAGE=guaca-browser:dev deploy/space/prove.py
 ```
 
 What only Fly can show, `prove.py --live <name>` checks on a running space:
@@ -1320,4 +1375,8 @@ event socket over wss, the volume mounted and owned by `guaca`, data kept
 through a restart and an `update --force`, no token in Fly's logs, and no reach
 to or from another app in the organization, tried with a throwaway app it
 destroys at once. It needs the token `space.sh` uses, and leaves the workspace
-as it found it.
+as it found it. Then the browser: a stopped one started by the host's first
+request and the time to that first page, the host's port and volume out of its
+reach, its firewall and Chromium's sandbox up, no public name, no reach from
+the throwaway app, and Fly stopping it once idle. `--agent` also has an agent
+read a page through it, on a throwaway space only.

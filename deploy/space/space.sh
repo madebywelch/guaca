@@ -11,15 +11,23 @@ on a private network of its own, so it can reach no other app in the
 organization and none can reach it. It stays on, and answers at
 https://<name>.fly.dev.
 
+Beside it, unless --no-browser, is the space's built-in browser: a second
+Machine running deploy/browser, in the app <name>-browser on the same private
+network, with no public address and no volume. Only the space's host reaches
+it, at <name>-browser.flycast. Fly stops it when nothing has used it for a few
+minutes and starts it again when the host next asks, so it costs nothing idle.
+
   deploy/space/space.sh create  <name> [image@sha256:...]
                                          make the space, or finish making it
   deploy/space/space.sh invite  <name>   show its invitation again
-  deploy/space/space.sh status  <name>   machine, image, health, volume
+  deploy/space/space.sh status  <name>   machines, images, health, volume
   deploy/space/space.sh update  <name> [image@sha256:...]
                                          snapshot, replace the image, check,
-                                         and put the old one back on failure
+                                         and put the old one back on failure;
+                                         then rebuild the browser
   deploy/space/space.sh destroy <name> --confirm <name>
-                                         delete the space and everything in it
+                                         delete the space, its browser and
+                                         everything in them
 
 Options:
 
@@ -33,6 +41,8 @@ Options:
   --confirm NAME     destroy only: the space's name again.
   --force            update only: snapshot, swap and check even when the space
                      already runs that image.
+  --no-browser       create only: make the space without its browser. Run
+                     create again without it to add one later.
 
 The invitation, https://<name>.fly.dev/#token=..., is the space's password.
 It is shown on this terminal and nowhere else: not in a file, not in Fly's
@@ -53,6 +63,10 @@ Settings, read from the environment:
                      https://<name>.fly.dev.
   GUACA_SPACE_WAIT   seconds a new image has to answer its health check
                      before it counts as failed. Default 90.
+  GUACA_SPACE_BROWSER the browser image, pinned by digest, for create and
+                     update. Left out, deploy/browser in this checkout is built
+                     for linux/amd64 with Docker and pushed to the browser
+                     app's own repository on Fly's registry.
   GUACA_SPACE_SNAPSHOT_WAIT
                      seconds to wait for a volume snapshot. Default 600.
   GUACA_SPACE_EXPECT_BUILD
@@ -81,6 +95,12 @@ STOP_TIMEOUT=30s
 STARTED_WITHIN=300
 HEALTHY_WITHIN="${GUACA_SPACE_WAIT:-90}"
 SNAPSHOT_WITHIN="${GUACA_SPACE_SNAPSHOT_WAIT:-600}"
+BROWSER_MEMORY_MB=512
+BROWSER_SWAP_MB=512
+BROWSER_PORT=9223
+BROWSER_STOP_TIMEOUT=10s
+BROWSER_NAMESERVERS='["1.1.1.1", "8.8.8.8"]'
+REGISTRY_HOST=registry.fly.io
 TOKEN_FROM_HOST='for p in /proc/[0-9]*; do if [ "$(cat "$p/comm" 2>/dev/null)" = guacad ]; then tr "\000" "\n" < "$p/environ" | sed -n "s/^GUACA_TOKEN=//p"; exit 0; fi; done; exit 1'
 ADMITS_FROM_HOST='token=$(for p in /proc/[0-9]*; do if [ "$(cat "$p/comm" 2>/dev/null)" = guacad ]; then tr "\000" "\n" < "$p/environ" | sed -n "s/^GUACA_TOKEN=//p"; break; fi; done); curl -s -o /dev/null -w "%{http_code}" -X POST -H "content-type: application/json" -H "authorization: Bearer $token" -d "{\"name\":\"capabilities\"}" http://127.0.0.1:8787/v1/call'
 
@@ -123,11 +143,13 @@ TZONE=America/New_York
 CONFIRM=""
 DRY=0
 FORCE=0
+WITH_BROWSER=1
 SEEN_COMMAND=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --force) FORCE=1 ;;
+    --no-browser) WITH_BROWSER=0 ;;
     --release) RELEASE="${2:?--release needs a version, such as 0.5.1 or latest}"; shift ;;
     --region) REGION="${2:?--region needs a Fly region code, such as iad}"; shift ;;
     --tz) TZONE="${2:?--tz needs a zone, such as America/New_York}"; shift ;;
@@ -160,6 +182,15 @@ if [ "$COMMAND" != create ] && [ "$COMMAND" != update ] && [ -n "$RELEASE" ]; th
 fi
 
 [ "$FORCE" = 0 ] || [ "$COMMAND" = update ] || fail "--force is for update."
+[ "$WITH_BROWSER" = 1 ] || [ "$COMMAND" = create ] || fail "--no-browser is for create."
+if [ "$COMMAND" = create ] && [ "$WITH_BROWSER" = 1 ] && [ "${#NAME}" -gt 55 ]; then
+  fail "'$NAME' is too long to have a browser beside it: its browser app, $NAME-browser, would pass Fly's 63 characters. Use a name of 55 or fewer, or add --no-browser."
+fi
+BROWSER_IMAGE="${GUACA_SPACE_BROWSER:-}"
+if [ -n "$BROWSER_IMAGE" ]; then
+  printf '%s' "$BROWSER_IMAGE" | grep -Eq '^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$' ||
+    fail "GUACA_SPACE_BROWSER is '$BROWSER_IMAGE', which is not pinned by digest. Name it as repository@sha256:<64 hex digits>, or leave it out to build deploy/browser."
+fi
 
 if [ "$COMMAND" = destroy ] && [ "$CONFIRM" != "$NAME" ]; then
   fail "Destroying $NAME deletes its machine, its volume, every snapshot and the workspace in it, for good. Run it again with --confirm $NAME to go ahead."
@@ -175,6 +206,8 @@ fi
 
 APP="$NAME"
 NETWORK="$NAME-net"
+BROWSER_APP="$NAME-browser"
+BROWSER_ADDRESS="$BROWSER_APP.flycast:$BROWSER_PORT"
 ORIGIN="${GUACA_SPACE_ORIGIN:-https://$NAME.fly.dev}"
 ORIGIN="${ORIGIN%/}"
 
@@ -186,6 +219,7 @@ SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
 
 AUTH=""
+REGISTRY_AUTH=""
 if [ "$DRY" = 0 ]; then
   token="${FLY_API_TOKEN:-}"
   if [ -z "$token" ]; then
@@ -201,6 +235,7 @@ if [ "$DRY" = 0 ]; then
     FlyV1\ *) AUTH="Authorization: $token" ;;
     *) AUTH="Authorization: Bearer $token" ;;
   esac
+  REGISTRY_AUTH="Authorization: Basic $(printf 'x:%s' "$token" | base64 | tr -d '\n')"
   unset token
 fi
 
@@ -342,14 +377,15 @@ resolve() {
 }
 
 machine_config() {
-  local image="$1" volume="$2"
+  local image="$1" volume="$2" browser=""
+  [ "$WITH_BROWSER" = 0 ] || browser="$BROWSER_ADDRESS"
   jq -n --arg image "$image" --arg volume "$volume" --arg tz "$TZONE" --arg origin "$ORIGIN" \
-    --arg data "$DATA" --arg stop "$STOP_TIMEOUT" --arg name "$NAME" \
+    --arg data "$DATA" --arg stop "$STOP_TIMEOUT" --arg name "$NAME" --arg browser "$browser" \
     --argjson memory "$MEMORY_MB" --argjson swap "$SWAP_MB" --argjson port "$PORT" '{
     image: $image,
     guest: { cpu_kind: "shared", cpus: 1, memory_mb: $memory },
     init: { swap_size_mb: $swap },
-    env: { TZ: $tz, GUACA_ORIGIN: $origin, GUACA_SPACE: "1" },
+    env: ({ TZ: $tz, GUACA_ORIGIN: $origin, GUACA_SPACE: "1" } + (if $browser == "" then {} else { GUACA_BROWSER: $browser } end)),
     processes: [{
       name: "guacad",
       user: "root",
@@ -372,6 +408,185 @@ machine_config() {
     }],
     metadata: { guaca_space: $name }
   }'
+}
+
+browser_config() {
+  local image="$1"
+  jq -n --arg image "$image" --arg name "$NAME" --arg stop "$BROWSER_STOP_TIMEOUT" \
+    --argjson memory "$BROWSER_MEMORY_MB" --argjson swap "$BROWSER_SWAP_MB" --argjson port "$BROWSER_PORT" \
+    --argjson dns "$BROWSER_NAMESERVERS" '{
+    image: $image,
+    guest: { cpu_kind: "shared", cpus: 1, memory_mb: $memory },
+    init: { swap_size_mb: $swap },
+    dns: { nameservers: $dns },
+    restart: { policy: "on-failure" },
+    stop_config: { signal: "SIGTERM", timeout: $stop },
+    services: [{
+      protocol: "tcp",
+      internal_port: $port,
+      autostop: "stop",
+      autostart: true,
+      min_machines_running: 0,
+      ports: [{ port: $port }],
+      concurrency: { type: "connections", soft_limit: 50, hard_limit: 100 }
+    }],
+    metadata: { guaca_space: $name, guaca_role: "browser" }
+  }'
+}
+
+registry() {
+  local method="$1" url="$2" out="$3"
+  shift 3
+  if ! STATUS="$(curl -sS -o "$out" -D "$SCRATCH/registry-head" -w '%{http_code}' -X "$method" --max-time 600 \
+    -H @<(printf '%s\n' "$REGISTRY_AUTH") "$@" "$url" 2>"$SCRATCH/curl")"; then
+    fail "Could not reach Fly's registry at $url: $(sed 's/^curl: ([0-9]*) //' "$SCRATCH/curl" | head -1). Check this machine's connection, then run this again."
+  fi
+}
+
+push_blob() {
+  local repo="$1" layout="$2" digest="$3" file location
+  file="$layout/blobs/${digest%%:*}/${digest#*:}"
+  registry HEAD "https://$REGISTRY_HOST/v2/$repo/blobs/$digest" /dev/null -I
+  case "$STATUS" in 200) return 0 ;; esac
+  registry POST "https://$REGISTRY_HOST/v2/$repo/blobs/uploads/" /dev/null -H "Content-Length: 0"
+  case "$STATUS" in 202) ;; *) fail "Fly's registry refused to take the browser image for $repo (HTTP $STATUS)." ;; esac
+  location="$(tr -d '\r' <"$SCRATCH/registry-head" | sed -n 's/^[Ll]ocation: *//p' | tail -1)"
+  case "$location" in http*) ;; *) location="https://$REGISTRY_HOST$location" ;; esac
+  case "$location" in *\?*) location="$location&digest=$digest" ;; *) location="$location?digest=$digest" ;; esac
+  registry PUT "$location" /dev/null -H "Content-Type: application/octet-stream" -T "$file"
+  case "$STATUS" in 201) ;; *) fail "Fly's registry did not keep a layer of the browser image (HTTP $STATUS)." ;; esac
+}
+
+build_browser() {
+  if [ -n "$BROWSER_IMAGE" ]; then
+    return
+  fi
+  command -v docker >/dev/null 2>&1 && docker buildx version >/dev/null 2>&1 ||
+    fail "The browser is built here from deploy/browser, and that needs Docker with buildx, which this machine does not have. Install Docker, set GUACA_SPACE_BROWSER to a browser image pinned by digest, or add --no-browser."
+  say "Building the browser from deploy/browser for linux/amd64; the first build takes a few minutes."
+  local layout="$SCRATCH/browser" commit
+  commit="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)"
+  docker buildx build --quiet --platform linux/amd64 --provenance=false --sbom=false \
+    --build-arg "GUACA_COMMIT=$commit" \
+    --output "type=oci,dest=$SCRATCH/browser.tar,compression=gzip" "$REPO/deploy/browser" >"$SCRATCH/build" 2>&1 ||
+    fail "The browser did not build: $(tail -5 "$SCRATCH/build"). Fix that, or add --no-browser."
+  mkdir -p "$layout"
+  tar -xf "$SCRATCH/browser.tar" -C "$layout"
+  local manifest digest media
+  digest="$(jq -r '.manifests[0].digest' "$layout/index.json")"
+  media="$(jq -r '.manifests[0].mediaType' "$layout/index.json")"
+  manifest="$layout/blobs/${digest%%:*}/${digest#*:}"
+  if [ "$media" = application/vnd.oci.image.index.v1+json ]; then
+    digest="$(jq -r '[.manifests[] | select(.platform.architecture == "amd64")][0].digest' "$manifest")"
+    manifest="$layout/blobs/${digest%%:*}/${digest#*:}"
+    media=application/vnd.oci.image.manifest.v1+json
+  fi
+  [ -f "$manifest" ] || fail "The browser built, but Docker wrote no image for linux/amd64. Try again, or add --no-browser."
+  local repo="$BROWSER_APP" blob
+  for blob in $(jq -r '.config.digest, .layers[].digest' "$manifest"); do
+    push_blob "$repo" "$layout" "$blob"
+  done
+  registry PUT "https://$REGISTRY_HOST/v2/$repo/manifests/browser-${commit:0:7}" /dev/null \
+    -H "Content-Type: $(jq -r --arg m "$media" '.mediaType // $m' "$manifest")" --data-binary "@$manifest"
+  case "$STATUS" in 201) ;; *) fail "Fly's registry did not keep the browser image (HTTP $STATUS)." ;; esac
+  BROWSER_IMAGE="$REGISTRY_HOST/$repo@$digest"
+  say "Pushed the browser image to Fly's registry as $BROWSER_IMAGE."
+}
+
+browser_app_exists() {
+  call GET "/v1/apps/$BROWSER_APP"
+  case "$STATUS" in
+    2??) return 0 ;;
+    404) return 1 ;;
+    403) [ "${1:-}" != owned ] || fail "The name $BROWSER_APP is taken on Fly by another organization, so this space cannot have a browser under it. Pick another name for the space, or add --no-browser."
+      flyerror "look up $BROWSER_APP" ;;
+    *) flyerror "look up $BROWSER_APP" ;;
+  esac
+}
+
+the_browser() {
+  fly "list the browser's machines" GET "/v1/apps/$BROWSER_APP/machines"
+  local count
+  count="$(printf '%s' "$BODY" | jq '[.[] | select(.state != "destroyed")] | length')"
+  [ "$count" -le 1 ] || fail "$BROWSER_APP has $count machines, and a space's browser is one. Remove the extra ones in the Fly dashboard, then run this again."
+  BROWSER_JSON="$(printf '%s' "$BODY" | jq -c '[.[] | select(.state != "destroyed")][0] // empty')"
+  BROWSER_MACHINE="$(printf '%s' "$BROWSER_JSON" | jq -r '.id // empty')"
+}
+
+ensure_browser() {
+  local slug="$1"
+  if browser_app_exists owned; then
+    local owner net
+    owner="$(printf '%s' "$BODY" | jq -r '.organization.slug // empty')"
+    [ -z "$owner" ] || [ "$owner" = "$slug" ] ||
+      fail "A Fly app named $BROWSER_APP already exists in $owner, not $slug. Pick another name for the space, or add --no-browser."
+    fly "list the apps in $slug" GET "/v1/apps?org_slug=$slug"
+    net="$(printf '%s' "$BODY" | jq -r --arg a "$BROWSER_APP" '.apps[]? | select(.name == $a) | .network // empty')"
+    [ "$net" = "$NETWORK" ] ||
+      fail "$BROWSER_APP is on the private network '${net:-default}', not $NETWORK, so it is not this space's browser. Delete it, or pick another name for the space."
+    say "The browser app $BROWSER_APP exists."
+  else
+    call POST /v1/apps "$(jq -n --arg n "$BROWSER_APP" --arg o "$slug" --arg net "$NETWORK" '{name: $n, org_slug: $o, network: $net}')"
+    case "$STATUS" in
+      2??) ;;
+      409 | 422)
+        printf '%s' "$BODY" | grep -qi 'taken\|exists' && fail "The name $BROWSER_APP is taken on Fly by someone else. Pick another name for the space, or add --no-browser."
+        flyerror "create the app $BROWSER_APP"
+        ;;
+      *) flyerror "create the app $BROWSER_APP" ;;
+    esac
+    say "Created the browser app $BROWSER_APP on the space's private network, $NETWORK."
+  fi
+
+  fly "list $BROWSER_APP's addresses" GET "/v1/apps/$BROWSER_APP/ip_assignments"
+  printf '%s' "$BODY" | jq -e '(.ips // .) | map(select((.ip // "") | startswith("fdaa") | not)) | length == 0' >/dev/null ||
+    fail "$BROWSER_APP has a public address, and the space's browser must have none. Release it in the Fly dashboard, then run this again."
+  if ! printf '%s' "$BODY" | jq -e --arg net "$NETWORK" '(.ips // .) | map(select(((.ip // "") | startswith("fdaa")) and (.network.name // "") == $net)) | length > 0' >/dev/null; then
+    fly "give $BROWSER_APP a private address on $NETWORK" POST "/v1/apps/$BROWSER_APP/ip_assignments" \
+      "$(jq -n --arg net "$NETWORK" '{type: "private_v6", network: $net}')"
+    say "Gave $BROWSER_APP a private address on $NETWORK, and no public one."
+  fi
+
+  the_browser
+  if [ -n "$BROWSER_MACHINE" ]; then
+    say "The browser machine $BROWSER_MACHINE exists; nothing new is made."
+    return
+  fi
+  build_browser
+  fly "make the browser's machine" POST "/v1/apps/$BROWSER_APP/machines" \
+    "$(jq -n --arg r "$REGION" --argjson c "$(browser_config "$BROWSER_IMAGE")" '{name: "browser", region: $r, config: $c}')"
+  BROWSER_MACHINE="$(printf '%s' "$BODY" | jq -r '.id')"
+  say "Made the browser machine $BROWSER_MACHINE ($BROWSER_MEMORY_MB MB). Fly stops it when it is idle and starts it when the host asks."
+}
+
+dry_browser_image() {
+  if [ -n "$BROWSER_IMAGE" ]; then
+    say "The browser image is $BROWSER_IMAGE, from GUACA_SPACE_BROWSER."
+    return
+  fi
+  say "docker buildx build --platform linux/amd64 --output type=oci $REPO/deploy/browser"
+  say "PUT https://$REGISTRY_HOST/v2/$BROWSER_APP/blobs/... and /manifests/browser-<commit>"
+  say "  Authorization: Basic ****"
+}
+
+refresh_browser() {
+  browser_app_exists || return 0
+  the_browser
+  if [ -z "$BROWSER_MACHINE" ]; then
+    say "$BROWSER_APP has no machine. 'deploy/space/space.sh create $NAME' makes it."
+    return 0
+  fi
+  build_browser
+  local version
+  version="$(printf '%s' "$BROWSER_JSON" | jq -r '.version // .instance_id // empty')"
+  local shape='{image, memory: .guest.memory_mb, swap: (.init.swap_size_mb // 0), dns: (.dns.nameservers // [])}'
+  if [ "$(printf '%s' "$BROWSER_JSON" | jq -c ".config | $shape")" = "$(browser_config "$BROWSER_IMAGE" | jq -c "$shape")" ]; then
+    say "The browser already runs $BROWSER_IMAGE."
+    return 0
+  fi
+  fly "replace the browser's image" POST "/v1/apps/$BROWSER_APP/machines/$BROWSER_MACHINE" \
+    "$(jq -n --argjson c "$(browser_config "$BROWSER_IMAGE")" --arg v "$version" '{config: $c} + (if $v == "" then {} else {current_version: $v} end)')"
+  say "The browser machine $BROWSER_MACHINE now runs $BROWSER_IMAGE."
 }
 
 healthy() {
@@ -438,6 +653,16 @@ restore_routing() {
   return 1
 }
 
+release_update_lease() {
+  if [ -n "$LEASE_NONCE" ] && ! (
+    call DELETE "/v1/apps/$APP/machines/$UPDATE_MACHINE/lease"
+    case "$STATUS" in 2?? | 404) ;; *) flyerror "release the update lease" ;; esac
+  ); then
+    return 1
+  fi
+  LEASE_NONCE=""
+}
+
 finish_update() {
   local code="$1"
   trap '' HUP INT TERM
@@ -448,12 +673,7 @@ finish_update() {
     fi
     restore_routing || code=1
   fi
-  if [ -n "$LEASE_NONCE" ] && ! (
-    call DELETE "/v1/apps/$APP/machines/$UPDATE_MACHINE/lease"
-    case "$STATUS" in 2?? | 404) ;; *) flyerror "release the update lease" ;; esac
-  ); then
-    code=1
-  fi
+  release_update_lease || code=1
   rm -rf "$SCRATCH"
   exit "$code"
 }
@@ -516,6 +736,34 @@ app_exists() {
   esac
 }
 
+snapshot_now() {
+  local volume="$1" before deadline taken=""
+  fly "list the volume's snapshots" GET "/v1/apps/$APP/volumes/$volume/snapshots"
+  before="$(printf '%s' "$BODY" | jq -c '[.[].id]')"
+  fly "snapshot the volume $volume" POST "/v1/apps/$APP/volumes/$volume/snapshots"
+  deadline=$((SECONDS + SNAPSHOT_WITHIN))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    fly "list the volume's snapshots" GET "/v1/apps/$APP/volumes/$volume/snapshots"
+    taken="$(printf '%s' "$BODY" | jq -r --argjson before "$before" '[.[] | select(.status == "created" and ((.id as $i | $before | index($i)) | not))] | sort_by(.created_at) | last | .id // empty')"
+    [ -z "$taken" ] || break
+    sleep 3
+  done
+  [ -n "$taken" ] || fail "The snapshot of $volume did not finish within ${SNAPSHOT_WITHIN}s, so the host was not changed. The browser machine is made; run create again to finish."
+  SNAPSHOT="$taken"
+}
+
+introduce_browser() {
+  local volume="$1" version next
+  version="$(printf '%s' "$MACHINE_JSON" | jq -r '.version // .instance_id // empty')"
+  snapshot_now "$volume"
+  say "Took the snapshot $SNAPSHOT of $volume. Telling the host where its browser is restarts it once; agents put their work down and carry on."
+  next="$(printf '%s' "$MACHINE_JSON" | jq -c --arg b "$BROWSER_ADDRESS" '.config | .env.GUACA_BROWSER = $b')"
+  fly "tell the host where its browser is" POST "/v1/apps/$APP/machines/$MACHINE" \
+    "$(jq -n --argjson c "$next" --arg v "$version" '{config: $c} + (if $v == "" then {} else {current_version: $v} end)')"
+  launch "$MACHINE"
+  say "The host $MACHINE now knows its browser is at $BROWSER_ADDRESS."
+}
+
 cmd_create() {
   resolve
   local slug
@@ -535,12 +783,22 @@ cmd_create() {
     dry POST "/v1/apps/$APP/volumes" "$(jq -n --arg n "$VOLUME" --arg r "$REGION" --argjson gb "$VOLUME_GB" --argjson m "$MEMORY_MB" \
       '{name: $n, region: $r, size_gb: $gb, encrypted: true, auto_backup_enabled: true, compute: {cpu_kind: "shared", cpus: 1, memory_mb: $m}}')"
     dry GET "/v1/apps/$APP/machines"
+    if [ "$WITH_BROWSER" = 1 ]; then
+      dry GET "/v1/apps/$BROWSER_APP"
+      dry POST /v1/apps "$(jq -n --arg n "$BROWSER_APP" --arg o "$slug" --arg net "$NETWORK" '{name: $n, org_slug: $o, network: $net}')"
+      dry GET "/v1/apps/$BROWSER_APP/ip_assignments"
+      dry POST "/v1/apps/$BROWSER_APP/ip_assignments" "$(jq -n --arg net "$NETWORK" '{type: "private_v6", network: $net}')"
+      dry GET "/v1/apps/$BROWSER_APP/machines"
+      dry_browser_image
+      dry POST "/v1/apps/$BROWSER_APP/machines" "$(jq -n --arg r "$REGION" --argjson c "$(browser_config "${BROWSER_IMAGE:-<the browser image>}")" '{name: "browser", region: $r, config: $c}')"
+    fi
     dry POST "/v1/apps/$APP/machines" "$(jq -n --arg r "$REGION" --argjson c "$(machine_config "$IMAGE" "<the volume's id>")" \
       '{name: "guacad", region: $r, config: $c, min_secrets_version: "<the version the secrets call returned>"}')"
     dry GET "/v1/apps/$APP/machines/<the machine's id>/wait?state=started&timeout=60"
     say "GET $ORIGIN/health"
     say ""
     say "Running create again finds each of these and makes none of them twice. The token is generated here and never replaced."
+    [ "$WITH_BROWSER" = 0 ] || say "On a space made without a browser, create adds one, snapshots the volume, and restarts the host once to tell it where the browser is."
     return
   fi
 
@@ -594,9 +852,16 @@ cmd_create() {
   local volumes volume
   volumes="$(printf '%s' "$BODY" | jq -c --arg n "$VOLUME" '[.[] | select(.name == $n and ((.state // "") | test("destroy") | not))]')"
   the_machine
+  if [ "$WITH_BROWSER" = 1 ]; then
+    [ -z "$MACHINE" ] || REGION="$(printf '%s' "$MACHINE_JSON" | jq -r '.region // empty')"
+    ensure_browser "$slug"
+  fi
   if [ -n "$MACHINE" ]; then
     volume="$(printf '%s' "$MACHINE_JSON" | jq -r '.config.mounts[0].volume // empty')"
     say "The machine $MACHINE exists, on the volume $volume; nothing new is made."
+    if [ "$WITH_BROWSER" = 1 ] && [ "$(printf '%s' "$MACHINE_JSON" | jq -r '.config.env.GUACA_BROWSER // empty')" != "$BROWSER_ADDRESS" ]; then
+      introduce_browser "$volume"
+    fi
   else
     case "$(printf '%s' "$volumes" | jq length)" in
       0)
@@ -652,6 +917,9 @@ cmd_status() {
     dry GET "/v1/apps/$APP/volumes"
     dry GET "/v1/apps/$APP/volumes/<the volume's id>/snapshots"
     dry POST "/v1/apps/$APP/machines/<the machine's id>/exec" "$(jq -n '{command: ["/bin/sh", "-c", "<ask the host whether its own token admits a call>"], timeout: 30}')"
+    dry GET "/v1/apps/$BROWSER_APP"
+    dry GET "/v1/apps/$BROWSER_APP/machines"
+    dry GET "/v1/apps/$BROWSER_APP/ip_assignments"
     say "GET $ORIGIN/health"
     say "POST $ORIGIN/v1/call with a wrong token"
     return
@@ -710,6 +978,23 @@ cmd_status() {
     fly "list the volume's snapshots" GET "/v1/apps/$APP/volumes/$attached/snapshots"
     say "Snaps    $(printf '%s' "$BODY" | jq -r 'if length == 0 then "none yet" else "\(length), the latest \(map(select(.status == "created")) | sort_by(.created_at) | last | .created_at // "in progress")" end')"
   fi
+  if ! browser_app_exists; then
+    say "Browser  none. 'deploy/space/space.sh create $NAME' adds one."
+    return
+  fi
+  the_browser
+  if [ -z "$BROWSER_MACHINE" ]; then
+    say "Browser  $BROWSER_APP has no machine. 'deploy/space/space.sh create $NAME' makes it."
+  else
+    say "Browser  $BROWSER_MACHINE, $(printf '%s' "$BROWSER_JSON" | jq -r '.state'), in $(printf '%s' "$BROWSER_JSON" | jq -r '.region'), $(printf '%s' "$BROWSER_JSON" | jq -r '.config.guest.memory_mb') MB; Fly stops it when idle and starts it when the host asks"
+    say "Image    $(printf '%s' "$BROWSER_JSON" | jq -r '.config.image')"
+  fi
+  fly "list $BROWSER_APP's addresses" GET "/v1/apps/$BROWSER_APP/ip_assignments"
+  say "Reach    $(printf '%s' "$BODY" | jq -r --arg a "$BROWSER_ADDRESS" '(.ips // .) | if map(select((.ip // "") | startswith("fdaa") | not)) | length > 0 then "it has a public address, and it must have none" else "private only, at \($a), on \(map(.network.name // "") | map(select(. != "")) | unique | join(", ") | if . == "" then "no network" else . end)" end')"
+  case "$(printf '%s' "$MACHINE_JSON" | jq -r '.config.env.GUACA_BROWSER // empty' 2>/dev/null)" in
+    "$BROWSER_ADDRESS") say "Host     knows where its browser is" ;;
+    *) say "Host     does not know where its browser is. 'deploy/space/space.sh create $NAME' tells it." ;;
+  esac
 }
 
 cmd_update() {
@@ -743,6 +1028,13 @@ cmd_update() {
     dry POST "/v1/apps/$APP/volumes" "$(jq -n --arg n "$VOLUME" --arg r "<the machine's region>" '{name: $n, region: $r, snapshot_id: "<the snapshot taken above>", size_gb: "<the volume'"'"'s size>"}')"
     dry DELETE "/v1/apps/$APP/machines/<the machine's id>?force=true"
     dry POST "/v1/apps/$APP/machines" "$(jq -n '{name: "guacad", region: "<the machine'"'"'s region>", config: "<the previous config, on the restored volume>"}')"
+    say ""
+    say "Once the space answers, if it has a browser, the browser is rebuilt and its image replaced:"
+    say ""
+    dry GET "/v1/apps/$BROWSER_APP"
+    dry GET "/v1/apps/$BROWSER_APP/machines"
+    dry_browser_image
+    dry POST "/v1/apps/$BROWSER_APP/machines/<the browser's id>" "$(jq -n --argjson c "$(browser_config "<the browser image>")" '{config: $c, current_version: "<the browser machine version read above>"}')"
     return
   fi
 
@@ -750,15 +1042,21 @@ cmd_update() {
   the_machine
   [ -n "$MACHINE" ] || fail "$NAME has no machine to update. 'deploy/space/space.sh create $NAME' finishes making it."
   resolve
-  local current version region config volume
+  local current version region config volume browser
   current="$(printf '%s' "$MACHINE_JSON" | jq -r '.config.image')"
   version="$(printf '%s' "$MACHINE_JSON" | jq -r '.version // .instance_id // empty')"
   region="$(printf '%s' "$MACHINE_JSON" | jq -r '.region')"
   config="$(printf '%s' "$MACHINE_JSON" | jq -c '.config')"
   volume="$(printf '%s' "$config" | jq -r '.mounts[0].volume // empty')"
+  browser="$(printf '%s' "$config" | jq -r '.env.GUACA_BROWSER // empty')"
   [ -n "$volume" ] || fail "The machine $MACHINE mounts no volume, so there is no workspace to keep safe. Nothing was changed."
   if [ "${current##*@}" = "${IMAGE##*@}" ] && [ "$FORCE" = 0 ]; then
     say "$NAME already runs $TARGET_NAME ($IMAGE). Nothing to do; --force snapshots and swaps it anyway."
+    if [ -n "$browser" ]; then
+      [ -z "$EXPECTED_BUILD" ] || healthy "$EXPECTED_BUILD" ||
+        fail "$NAME did not report the expected build $EXPECTED_BUILD within ${HEALTHY_WITHIN}s. Check /health before updating its browser."
+      refresh_browser
+    fi
     return
   fi
 
@@ -837,6 +1135,10 @@ cmd_update() {
     restore_routing || fail "The new image started, but its wake-ups could not be turned back on."
     if healthy "${EXPECTED_BUILD:-${TARGET_COMMIT:0:7}}"; then
       say "$NAME now runs $TARGET_NAME and answers its health check. The snapshot $snapshot is what a restore would go back to."
+      if [ -n "$browser" ]; then
+        release_update_lease || fail "The host updated, but its lease could not be released. Run update again to refresh the browser."
+        refresh_browser
+      fi
       return
     fi
   else
@@ -872,19 +1174,40 @@ cmd_destroy() {
   if [ "$DRY" = 1 ]; then
     dry GET "/v1/apps/$APP/machines"
     dry GET "/v1/apps/$APP/volumes"
+    dry GET "/v1/apps/$BROWSER_APP"
+    dry GET "/v1/apps/$BROWSER_APP/machines"
+    dry DELETE "/v1/apps/$BROWSER_APP?force=true"
     dry DELETE "/v1/apps/$APP?force=true"
     return
   fi
-  app_exists || fail "There is no space named $NAME, so nothing was deleted."
+  if ! app_exists; then
+    if browser_app_exists; then
+      fly "delete the browser app $BROWSER_APP" DELETE "/v1/apps/$BROWSER_APP?force=true"
+      say "There is no space named $NAME, but its browser app $BROWSER_APP was left behind. Deleted it, with its machine and private address."
+      return
+    fi
+    fail "There is no space named $NAME, so nothing was deleted."
+  fi
   fly "list the space's machines" GET "/v1/apps/$APP/machines"
   local machines="$BODY"
   fly "list $APP's volumes" GET "/v1/apps/$APP/volumes"
   local volumes="$BODY"
+  local browser=""
+  if browser_app_exists; then
+    fly "list the browser's machines" GET "/v1/apps/$BROWSER_APP/machines"
+    browser="$BODY"
+    fly "delete the browser app $BROWSER_APP" DELETE "/v1/apps/$BROWSER_APP?force=true"
+  fi
   fly "delete the app $APP" DELETE "/v1/apps/$APP?force=true"
   say "Deleted the space $NAME: the Fly app $APP and with it"
   printf '%s' "$machines" | jq -r '.[] | select(.state != "destroyed") | "  the machine \(.id) (\(.config.image))"'
   printf '%s' "$volumes" | jq -r '.[] | select((.state // "") | test("destroy") | not) | "  the volume \(.id) (\(.size_gb) GB) and its snapshots"'
   say "  its addresses and its token."
+  if [ -n "$browser" ]; then
+    say "And the browser app $BROWSER_APP, with"
+    printf '%s' "$browser" | jq -r '.[] | select(.state != "destroyed") | "  the machine \(.id) (\(.config.image))"'
+    say "  its private address and its images on Fly's registry."
+  fi
 }
 
 "cmd_$COMMAND"
