@@ -1264,6 +1264,27 @@ the machine and $1.50 for the volume (10 GB at $0.15), $8.20 a month. Shared
 IPv4 and IPv6 are free, snapshots are free up to 10 GB stored, and outbound
 data is $0.02 a GB.
 
+**The browser's size.** Measured on 2026-11-29 in Docker with the Mac's flags,
+Chromium idle held 182 MiB. With a memory limit, 256 MB was killed opening a
+second heavy page, 384 MB lost a renderer, and 512 MB held BBC News, GitHub
+and Wikipedia open together with nothing killed. So the browser is
+`shared-cpu-1x` with 512 MB. On Fly the virtual machine sees 472 MB and
+guesses at overcommit, so with no swap V8 could not reserve its code range
+and every renderer died; 512 MB of swap, as the host has, fixed that. On Fly,
+opening a page used at most 197 MiB by Fly's metrics.
+
+On Fly in `iad`, from stopped, Chromium answers in about 18 seconds and the
+first page arrives in 23 to 26; the next page takes under a second. An agent's
+first `browse` from stopped took 25.7 seconds. Fly stopped an idle browser 5
+to 6 minutes after its last connection.
+
+At Fly's prices on 2026-11-29 (`iad`), the browser costs $3.69 for 30 days
+running, about half a cent an hour, and $0.15 a GB a month for its rootfs
+while stopped (about 0.8 GB, so about $0.12). With the host and volume
+($8.20): about $8.32 a month idle, about $8.45 at half an hour of use a day
+(counting the 5 minutes after each use, say an hour a day), and $11.89 always
+on. Private addresses and Fly's registry cost nothing today.
+
 ### Proving a space without Fly
 
 `deploy/space/space.test.py`, in `ci.sh scripts`, runs the script against a
