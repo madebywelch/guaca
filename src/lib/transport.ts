@@ -632,7 +632,7 @@ async function permitted(): Promise<boolean> {
         (await plugin.isPermissionGranted()) || (await plugin.requestPermission()) === "granted"
       );
     }
-    if (typeof Notification === "undefined") return false;
+    if (window.isSecureContext === false || typeof Notification === "undefined") return false;
     return (
       Notification.permission === "granted" ||
       (await Notification.requestPermission()) === "granted"
