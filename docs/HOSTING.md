@@ -1281,7 +1281,7 @@ to 6 minutes after its last connection.
 At Fly's prices on 2026-11-29 (`iad`), the browser costs $3.69 for 30 days
 running, about half a cent an hour, and $0.15 a GB a month for its rootfs
 while stopped (about 0.8 GB, so about $0.12). With the host and volume
-($8.20): about $8.32 a month idle, about $8.45 at half an hour of use a day
+($8.20): about $8.32 a month idle, about $8.47 at half an hour of use a day
 (counting the 5 minutes after each use, say an hour a day), and $11.89 always
 on. Private addresses and Fly's registry cost nothing today.
 
