@@ -370,6 +370,25 @@ class Browser:
     def _center(self, node: dict) -> tuple[float, float]:
         backend = node["backendDOMNodeId"]
         self.send("DOM.scrollIntoViewIfNeeded", {"backendNodeId": backend})
+        target = self.send("DOM.resolveNode", {"backendNodeId": backend})["object"]
+        self.send("Runtime.callFunctionOn", {
+            "objectId": target["objectId"], "awaitPromise": True, "returnByValue": True,
+            "functionDeclaration": """async function () {
+                const moving = [];
+                for (let element = this; element; element = element.parentElement) {
+                    for (const animation of element.getAnimations()) {
+                        if ((animation.pending || animation.playState === 'running')
+                            && animation.effect.getComputedTiming().iterations !== Infinity) {
+                            moving.push(animation.finished);
+                        }
+                    }
+                }
+                if (moving.length) {
+                    await Promise.allSettled(moving);
+                    await new Promise(done => requestAnimationFrame(done));
+                }
+            }""",
+        })
         quads = self.send("DOM.getContentQuads", {"backendNodeId": backend}).get("quads") or []
         if not quads:
             raise BrowserError("the element has no box on the page; it is not visible")
