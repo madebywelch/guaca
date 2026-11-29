@@ -7,6 +7,7 @@ import json
 import os
 import re
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,9 @@ class Fly:
         self.foreign: set[str] = set()
         self.calls: list[dict] = []
         self.refuse: dict[tuple[str, str], tuple[int, str]] = {}
+        self.snapshot_pending = False
+        self.wake_during_snapshot = False
+        self.snapshot_requests: list[tuple[int, str]] = []
         self.ids = 0
         fly = self
 
@@ -53,7 +57,8 @@ class Fly:
                 fly.calls.append({"method": method, "path": url.path, "query": parse_qs(url.query), "body": body,
                                   "auth": self.headers.get("authorization", "")})
                 status, answer = fly.route(method, url.path, parse_qs(url.query), body,
-                                           self.headers.get("authorization", ""))
+                                           self.headers.get("authorization", ""),
+                                           self.headers.get("fly-machine-lease-nonce", ""))
                 data = json.dumps(answer).encode() if answer is not None else b""
                 self.send_response(status)
                 self.send_header("content-type", "application/json")
@@ -80,7 +85,8 @@ class Fly:
         self.ids += 1
         return f"{prefix}{self.ids:04d}"
 
-    def route(self, method: str, path: str, query: dict, body: dict | None, auth: str) -> tuple[int, object]:
+    def route(self, method: str, path: str, query: dict, body: dict | None, auth: str,
+              nonce: str) -> tuple[int, object]:
         if path.startswith("/space/"):
             return self.health(path.split("/")[2], path)
         if auth != f"Bearer {FLY_TOKEN}":
@@ -142,8 +148,16 @@ class Fly:
                 return 404, {"error": "volume not found"}
             if rest[2:] == ["snapshots"]:
                 if method == "POST":
-                    volume["snapshots"].append({"id": self.next_id("vs_"), "status": "created",
+                    state = "in_progress" if self.snapshot_pending else "created"
+                    volume["snapshots"].append({"id": self.next_id("vs_"), "status": state,
                                                 "created_at": f"2026-11-27T00:00:{self.ids:02d}Z", "size": 1})
+                    http, _ = self.health(name, f"/space/{name}/health")
+                    attached = self.volume(app, rest[1])["attached_machine_id"]
+                    if attached:
+                        machine = app["machines"][attached]
+                        self.snapshot_requests.append((http, machine["state"]))
+                        if self.wake_during_snapshot:
+                            machine["state"] = "started"
                     return 200, None
                 return 200, volume["snapshots"]
             return 200, self.volume(app, rest[1])
@@ -152,6 +166,7 @@ class Fly:
                 mid = self.next_id("m")
                 app["machines"][mid] = {"id": mid, "name": body.get("name"), "region": body.get("region"),
                                         "config": body["config"], "state": "started", "version": "v1",
+                                        "cordoned": body.get("skip_service_registration", False), "lease": "",
                                         "min_secrets_version": body.get("min_secrets_version")}
                 return 200, self.machine(app, mid)
             if len(rest) == 1:
@@ -160,6 +175,19 @@ class Fly:
             if machine is None:
                 return 404, {"error": "machine not found"}
             action = rest[2] if len(rest) > 2 else ""
+            if action == "lease" and method == "POST":
+                if machine["lease"]:
+                    return 409, {"error": "machine already leased"}
+                machine["lease"] = self.next_id("lease")
+                return 201, {"data": {"nonce": machine["lease"]}}
+            if method in ("POST", "DELETE") and machine["lease"] and nonce != machine["lease"]:
+                return 409, {"error": "machine already leased"}
+            if action == "lease" and method == "DELETE":
+                machine["lease"] = ""
+                return 200, {"ok": True}
+            if action in ("cordon", "uncordon"):
+                machine["cordoned"] = action == "cordon"
+                return 200, {"ok": True}
             if method == "DELETE":
                 del app["machines"][rest[1]]
                 return 200, {"ok": True}
@@ -183,6 +211,7 @@ class Fly:
                 if body.get("current_version") not in (None, machine["version"]):
                     return 412, {"error": "machine version changed"}
                 machine["config"] = body["config"]
+                machine["cordoned"] = body.get("skip_service_registration", False)
                 if machine["state"] == "stopped":
                     machine["state"] = "replacing"
                 machine["version"] = "v" + str(int(machine["version"][1:]) + 1)
@@ -202,12 +231,17 @@ class Fly:
     def machine(self, app: dict, mid: str) -> dict:
         machine = app["machines"][mid]
         return {"id": mid, "state": machine["state"], "region": machine["region"], "config": machine["config"],
+                "cordoned": machine["cordoned"],
                 "version": machine["version"], "image_ref": {"digest": machine["config"]["image"].split("@")[1]},
                 "checks": [{"name": "servicecheck-00-http-8787", "status": "passing"}]}
 
     def health(self, name: str, path: str) -> tuple[int, object]:
         app = self.apps.get(name)
-        running = [m for m in (app or {}).get("machines", {}).values() if m["state"] == "started"]
+        routed = [m for m in (app or {}).get("machines", {}).values() if not m["cordoned"]]
+        for machine in routed:
+            if machine["state"] == "stopped" and any(s["autostart"] for s in machine["config"]["services"]):
+                machine["state"] = "started"
+        running = [m for m in routed if m["state"] == "started"]
         if not running or running[0]["config"]["image"] == BROKEN:
             return 503, {"error": "no machine answers"}
         if path.endswith("/v1/call"):
@@ -353,6 +387,14 @@ def dry_runs(run: Run) -> None:
     tagged = run("update", "dry-space", "ghcr.io/madebywelch/guaca/guacad:latest", "--dry-run", name="dry-space",
                  FLY_API_TOKEN="")
     check("an image named by tag is refused", tagged.returncode != 0 and "digest" in tagged.stderr, tagged.stderr)
+    update = run("update", "dry-space", NEWER, "--dry-run", name="dry-space", FLY_API_TOKEN="",
+                 FLY_API_HOSTNAME=closed)
+    machine = f"{closed}/v1/apps/dry-space/machines/<the machine's id>"
+    plan = update.stdout.splitlines()
+    steps = [f"POST {machine}/{action}" for action in ("lease", "cordon", "stop", "start", "uncordon")]
+    check("update --dry-run shows the lease and wake-up calls in order",
+          all(step in plan for step in steps) and sorted(steps, key=plan.index) == steps
+          and f"DELETE {machine}/lease" in plan, update.stdout)
 
 
 def against_fly(run: Run) -> None:
@@ -386,6 +428,7 @@ def against_fly(run: Run) -> None:
           re.fullmatch(r"[0-9a-f]{64}", token) is not None
           and token not in json.dumps([m["config"] for m in app["machines"].values()]), len(token))
     machine = next(iter(app["machines"].values()))
+    services = machine["config"]["services"]
     check("the machine waits for the secret it was given", machine["min_secrets_version"] == 1, machine)
     check("the token is not printed where no terminal is, and create says how to see it",
           token not in out and "space.sh invite test-space" in out, out[-300:])
@@ -462,6 +505,11 @@ def against_fly(run: Run) -> None:
     order = [c["path"].rsplit("/", 1)[-1] for c in fly.calls if c["method"] == "POST" and "/test-space/" in c["path"]]
     check("the snapshot is taken after the stop and before the new image",
           order.index("stop") < order.index("snapshots") < order.index(machine["id"]), order)
+    check("a visitor cannot wake the old image during the snapshot",
+          fly.snapshot_requests == [(503, "stopped")], fly.snapshot_requests)
+    check("the new image is launched before requests are routed, and keeps the service settings from create",
+          "uncordon" in order and order.index("start") < order.index("uncordon")
+          and machine["config"]["services"] == services and not machine["cordoned"] and not machine["lease"], order)
     same = run("update", "test-space")
     check("updating to what runs already changes nothing", same.returncode == 0 and "Nothing to do" in same.stdout,
           same.stdout + same.stderr)
@@ -490,6 +538,8 @@ def against_fly(run: Run) -> None:
           and now["config"]["mounts"][0]["volume"] == restored[0]["id"]
           and restored[0]["from"] == app["volumes"][old_volume]["snapshots"][-1]["id"], (now, restored))
     check("the workspace the failed build left is kept", old_volume in app["volumes"] and old_volume in out)
+    check("health failure restores the service settings from create",
+          now["config"]["services"] == services and not now["cordoned"] and not now["lease"])
     status = run("status", "test-space")
     check("status names the kept volume as left by a failed update", "left by a failed update" in status.stdout,
           status.stdout)
@@ -499,6 +549,70 @@ def against_fly(run: Run) -> None:
     now = next(iter(app["machines"].values()))
     check("a healthy digest with the wrong build is undone", wrong_build.returncode != 0
           and "previous version is back" in out and now["config"]["image"] == NEWER, out)
+
+    machine_path = f"/v1/apps/test-space/machines/{now['id']}"
+    snapshot_path = f"/v1/apps/test-space/volumes/{now['config']['mounts'][0]['volume']}/snapshots"
+
+    def old_image_available() -> bool:
+        return (now["config"]["image"] == NEWER and now["config"]["services"] == services and now["state"] == "started"
+                and not now["cordoned"] and not now["lease"])
+
+    now["cordoned"] = True
+    off = run("status", "test-space")
+    check("status warns about wake-ups left off and gives the command to turn them back on",
+          "Wake-ups off" in off.stdout and f"fly machine uncordon {now['id']} --app test-space" in off.stdout,
+          off.stdout)
+    blocked = run("update", "test-space", GOOD)
+    check("update leaves a machine it found cordoned alone",
+          blocked.returncode != 0 and "already off" in blocked.stderr and now["cordoned"] and not now["lease"],
+          blocked.stderr)
+    now["cordoned"] = False
+
+    fly.calls.clear()
+    fly.wake_during_snapshot = True
+    woke = run("update", "test-space", GOOD)
+    fly.wake_during_snapshot = False
+    check("an old image that starts mid-snapshot is left running and the stale snapshot is not used",
+          woke.returncode != 0 and "old image is still running" in woke.stderr and not fly.app_calls("POST", machine_path)
+          and old_image_available(), woke.stderr)
+
+    fly.refuse[("POST", machine_path)] = (422, "image not found")
+    refused = run("update", "test-space", GOOD)
+    fly.refuse.clear()
+    check("image refusal starts the old image and turns wake-ups back on",
+          refused.returncode != 0 and "Fly refused to replace the image" in refused.stderr and old_image_available(),
+          refused.stderr)
+
+    fly.refuse[("POST", snapshot_path)] = (422, "snapshot unavailable")
+    refused = run("update", "test-space", GOOD)
+    fly.refuse.clear()
+    check("snapshot refusal starts the old image and turns wake-ups back on",
+          refused.returncode != 0 and "snapshot unavailable" in refused.stderr and old_image_available(), refused.stderr)
+
+    fly.snapshot_pending = True
+    timed_out = run("update", "test-space", GOOD, GUACA_SPACE_SNAPSHOT_WAIT="1")
+    check("snapshot timeout starts the old image and turns wake-ups back on",
+          timed_out.returncode != 0 and "did not finish" in timed_out.stderr and old_image_available(), timed_out.stderr)
+
+    fly.calls.clear()
+    proc = subprocess.Popen(["bash", str(SCRIPT), "update", "test-space", GOOD], env=run.env("test-space"),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 10
+        while not fly.app_calls("POST", snapshot_path) and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        check("update keeps wake-ups off while waiting for a snapshot", now["cordoned"] and now["state"] == "stopped")
+        concurrent = run("update", "test-space", GOOD)
+        check("another update cannot interfere with a snapshot in progress",
+              concurrent.returncode != 0 and "already leased" in concurrent.stderr and now["cordoned"], concurrent.stderr)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGTERM)
+        out, err = proc.communicate(timeout=15)
+        fly.snapshot_pending = False
+    check("SIGTERM during the snapshot starts the old image and turns wake-ups back on",
+          proc.returncode == 143 and old_image_available(), out + err)
 
     no = run("destroy", "test-space")
     check("destroy without --confirm deletes nothing and says how", no.returncode != 0

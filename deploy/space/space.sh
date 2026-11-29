@@ -53,6 +53,8 @@ Settings, read from the environment:
                      https://<name>.fly.dev.
   GUACA_SPACE_WAIT   seconds a new image has to answer its health check
                      before it counts as failed. Default 90.
+  GUACA_SPACE_SNAPSHOT_WAIT
+                     seconds to wait for a volume snapshot. Default 600.
   GUACA_SPACE_EXPECT_BUILD
                      build commit or prefix to require in /health when
                      updating to an explicit image digest.
@@ -78,7 +80,7 @@ DATA=/var/lib/guaca
 STOP_TIMEOUT=30s
 STARTED_WITHIN=300
 HEALTHY_WITHIN="${GUACA_SPACE_WAIT:-90}"
-SNAPSHOT_WITHIN=600
+SNAPSHOT_WITHIN="${GUACA_SPACE_SNAPSHOT_WAIT:-600}"
 TOKEN_FROM_HOST='for p in /proc/[0-9]*; do if [ "$(cat "$p/comm" 2>/dev/null)" = guacad ]; then tr "\000" "\n" < "$p/environ" | sed -n "s/^GUACA_TOKEN=//p"; exit 0; fi; done; exit 1'
 ADMITS_FROM_HOST='token=$(for p in /proc/[0-9]*; do if [ "$(cat "$p/comm" 2>/dev/null)" = guacad ]; then tr "\000" "\n" < "$p/environ" | sed -n "s/^GUACA_TOKEN=//p"; break; fi; done); curl -s -o /dev/null -w "%{http_code}" -X POST -H "content-type: application/json" -H "authorization: Bearer $token" -d "{\"name\":\"capabilities\"}" http://127.0.0.1:8787/v1/call'
 
@@ -164,6 +166,7 @@ if [ "$COMMAND" = destroy ] && [ "$CONFIRM" != "$NAME" ]; then
 fi
 
 printf '%s' "$HEALTHY_WITHIN" | grep -Eq '^[0-9]+$' || fail "GUACA_SPACE_WAIT is '$HEALTHY_WITHIN'. Set it to a number of seconds, or leave it out for 90."
+printf '%s' "$SNAPSHOT_WITHIN" | grep -Eq '^[0-9]+$' || fail "GUACA_SPACE_SNAPSHOT_WAIT is '$SNAPSHOT_WITHIN'. Set it to a number of seconds, or leave it out for 600."
 EXPECTED_BUILD="${GUACA_SPACE_EXPECT_BUILD:-}"
 if [ -n "$EXPECTED_BUILD" ]; then
   [ "$COMMAND" = update ] && [ -n "$IMAGE" ] || fail "GUACA_SPACE_EXPECT_BUILD needs an update with an explicit image digest."
@@ -216,6 +219,7 @@ dry() {
 
 STATUS=""
 BODY=""
+LEASE_NONCE=""
 call() {
   local method="$1" path="$2" body="${3:-}" url answer
   case "$path" in
@@ -226,7 +230,10 @@ call() {
   if [ -n "$body" ]; then
     args+=(-H "Content-Type: application/json" --data-binary @-)
   fi
-  if ! answer="$(printf '%s' "$body" | curl "${args[@]}" -H @<(printf '%s\n' "$AUTH") "$url" 2>"$SCRATCH/curl")"; then
+  if ! answer="$(printf '%s' "$body" | curl "${args[@]}" -H @<(
+    printf '%s\n' "$AUTH"
+    if [ -n "$LEASE_NONCE" ]; then printf 'fly-machine-lease-nonce: %s\n' "$LEASE_NONCE"; fi
+  ) "$url" 2>"$SCRATCH/curl")"; then
     fail "Could not reach Fly at $url: $(sed 's/^curl: ([0-9]*) //' "$SCRATCH/curl" | head -1). Check this machine's connection, then run this again."
   fi
   STATUS="${answer##*$'\n'}"
@@ -408,9 +415,47 @@ launch() {
     case "$(printf '%s' "$BODY" | jq -r '.state // empty' 2>/dev/null)" in
       started) return 0 ;;
       stopped) call POST "/v1/apps/$APP/machines/$id/start" ;;
+      failed | destroyed) return 1 ;;
     esac
     sleep 2
   done
+}
+
+uncordon_hint() {
+  printf "Run 'fly machine uncordon %s --app %s' to turn them back on." "$1" "$APP"
+}
+
+restore_routing() {
+  local attempt
+  for attempt in 1 2 3; do
+    if (fly "turn wake-ups back on for $CORDONED_MACHINE" POST "/v1/apps/$APP/machines/$CORDONED_MACHINE/uncordon"); then
+      CORDONED_MACHINE=""
+      return 0
+    fi
+    [ "$attempt" = 3 ] || sleep 2
+  done
+  printf 'Wake-ups may still be off. %s\n' "$(uncordon_hint "$CORDONED_MACHINE")" >&2
+  return 1
+}
+
+finish_update() {
+  local code="$1"
+  trap '' HUP INT TERM
+  if [ -n "$CORDONED_MACHINE" ]; then
+    if [ "$UPDATE_STOPPING" = 1 ] && ! (launch "$CORDONED_MACHINE"); then
+      printf 'Could not start %s again. Check the space with status.\n' "$CORDONED_MACHINE" >&2
+      code=1
+    fi
+    restore_routing || code=1
+  fi
+  if [ -n "$LEASE_NONCE" ] && ! (
+    call DELETE "/v1/apps/$APP/machines/$UPDATE_MACHINE/lease"
+    case "$STATUS" in 2?? | 404) ;; *) flyerror "release the update lease" ;; esac
+  ); then
+    code=1
+  fi
+  rm -rf "$SCRATCH"
+  exit "$code"
 }
 
 stopped() {
@@ -623,6 +668,13 @@ cmd_status() {
     digest="$(printf '%s' "$MACHINE_JSON" | jq -r '.image_ref.digest // empty')"
     [ -z "$digest" ] || say "Digest   $digest"
     say "Checks   $(printf '%s' "$MACHINE_JSON" | jq -r 'if (.checks // []) | length == 0 then "none reported yet" else [.checks[] | "\(.name) \(.status)"] | join(", ") end')"
+    if printf '%s' "$MACHINE_JSON" | jq -e '.cordoned == true' >/dev/null; then
+      say "Wake-ups off: Fly is not routing requests to the machine. $(uncordon_hint "$MACHINE")"
+    elif printf '%s' "$MACHINE_JSON" | jq -e 'any(.config.services[]?; .autostart == true)' >/dev/null; then
+      say "Wake-ups on"
+    else
+      say "Wake-ups off: turn on autostart for the machine's service in Fly."
+    fi
   fi
   local health
   if health="$(curl -fsS --max-time 10 "$ORIGIN/health" 2>/dev/null)"; then
@@ -661,20 +713,30 @@ cmd_status() {
 }
 
 cmd_update() {
+  local ttl=$((SNAPSHOT_WITHIN + 2 * STARTED_WITHIN + HEALTHY_WITHIN + 120))
+  local lease
+  lease="$(jq -n --argjson ttl "$ttl" '{description: "Guaca space update", ttl: $ttl}')"
   if [ "$DRY" = 1 ]; then
     resolve
     say "Would update the space $NAME to $TARGET_NAME:"
     say ""
     say "GET $ORIGIN/health"
     dry GET "/v1/apps/$APP/machines"
+    dry POST "/v1/apps/$APP/machines/<the machine's id>/lease" "$lease"
+    dry GET "/v1/apps/$APP/machines/<the machine's id>"
+    dry POST "/v1/apps/$APP/machines/<the machine's id>/cordon"
     dry POST "/v1/apps/$APP/machines/<the machine's id>/stop" '{"signal":"SIGTERM","timeout":"'"$STOP_TIMEOUT"'"}'
     dry GET "/v1/apps/$APP/machines/<the machine's id>/wait?state=stopped&timeout=60"
+    dry GET "/v1/apps/$APP/volumes/<the volume's id>/snapshots"
     dry POST "/v1/apps/$APP/volumes/<the volume's id>/snapshots"
     dry GET "/v1/apps/$APP/volumes/<the volume's id>/snapshots"
-    dry POST "/v1/apps/$APP/machines/<the machine's id>" "$(jq -n --argjson c "$(machine_config "$IMAGE" "<the volume's id>")" '{config: $c, current_version: "<the machine version read above>"}')"
+    dry GET "/v1/apps/$APP/machines/<the machine's id>"
+    dry POST "/v1/apps/$APP/machines/<the machine's id>" "$(jq -n --argjson c "$(machine_config "$IMAGE" "<the volume's id>")" '{config: $c, current_version: "<the machine version read above>", skip_launch: true, skip_service_registration: true}')"
     dry POST "/v1/apps/$APP/machines/<the machine's id>/start"
-    dry GET "/v1/apps/$APP/machines/<the machine's id>/wait?state=started&timeout=60"
+    dry GET "/v1/apps/$APP/machines/<the machine's id>"
+    dry POST "/v1/apps/$APP/machines/<the machine's id>/uncordon"
     say "GET $ORIGIN/health, until it reports the new build"
+    dry DELETE "/v1/apps/$APP/machines/<the machine's id>/lease"
     say ""
     say "If the new build does not answer, the workspace it may have migrated is kept, and the old image runs again only on a copy of the snapshot taken before it:"
     say ""
@@ -716,21 +778,34 @@ cmd_update() {
   [ "$(printf '%s' "$BODY" | jq -r '.type // "local"')" != cache ] ||
     fail "The volume $volume cannot be snapshotted, so a failed update could not be undone safely. Nothing was changed."
 
+  UPDATE_MACHINE="$MACHINE"
+  CORDONED_MACHINE=""
+  UPDATE_STOPPING=0
+  trap 'finish_update "$?"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  local machine_path="/v1/apps/$APP/machines/$MACHINE"
+  fly "hold the machine for this update" POST "$machine_path/lease" "$lease"
+  LEASE_NONCE="$(printf '%s' "$BODY" | jq -er '.data.nonce')"
+  fly "check the machine before stopping it" GET "$machine_path"
+  if printf '%s' "$BODY" | jq -e '.cordoned == true' >/dev/null; then
+    fail "Wake-ups are already off. $(uncordon_hint "$MACHINE")"
+  fi
+  [ "$(printf '%s' "$BODY" | jq -r '.version // .instance_id // empty')" = "$version" ] ||
+    fail "The machine changed while the update was getting ready. Check its status and try again."
+  CORDONED_MACHINE="$MACHINE"
+  fly "turn off wake-ups for $MACHINE" POST "$machine_path/cordon"
+
   say "Stopping $MACHINE; agents put their work down and carry on after the update."
-  fly "stop the machine $MACHINE" POST "/v1/apps/$APP/machines/$MACHINE/stop" "{\"signal\":\"SIGTERM\",\"timeout\":\"$STOP_TIMEOUT\"}"
+  UPDATE_STOPPING=1
+  fly "stop the machine $MACHINE" POST "$machine_path/stop" "{\"signal\":\"SIGTERM\",\"timeout\":\"$STOP_TIMEOUT\"}"
   stopped "$MACHINE" || fail "The machine $MACHINE did not stop within ${STARTED_WITHIN}s, so nothing was changed. 'deploy/space/space.sh status $NAME' shows its state."
 
   local before snapshot=""
   fly "list the volume's snapshots" GET "/v1/apps/$APP/volumes/$volume/snapshots"
   before="$(printf '%s' "$BODY" | jq -c '[.[].id]')"
-  call POST "/v1/apps/$APP/volumes/$volume/snapshots"
-  case "$STATUS" in
-    2??) ;;
-    *)
-      call POST "/v1/apps/$APP/machines/$MACHINE/start"
-      flyerror "snapshot the volume $volume, so nothing was changed and $MACHINE was started again on its old image"
-      ;;
-  esac
+  fly "snapshot the volume $volume" POST "/v1/apps/$APP/volumes/$volume/snapshots"
   local deadline=$((SECONDS + SNAPSHOT_WITHIN))
   while [ "$SECONDS" -lt "$deadline" ]; do
     fly "list the volume's snapshots" GET "/v1/apps/$APP/volumes/$volume/snapshots"
@@ -739,27 +814,33 @@ cmd_update() {
     sleep 3
   done
   if [ -z "$snapshot" ]; then
-    call POST "/v1/apps/$APP/machines/$MACHINE/start"
-    fail "The snapshot of $volume did not finish within ${SNAPSHOT_WITHIN}s, so the update could not be undone safely. Nothing was changed, and $MACHINE was started again on its old image."
+    fail "The snapshot of $volume did not finish within ${SNAPSHOT_WITHIN}s. The update was canceled and the old image will be started again."
   fi
   say "Took the snapshot $snapshot of $volume."
 
+  fly "check that the machine stayed stopped during the snapshot" GET "$machine_path"
+  if printf '%s' "$BODY" | jq -e --arg image "$current" '.state == "started" and .config.image == $image' >/dev/null; then
+    fail "The old image started again during the snapshot. The update was canceled and the old image is still running on $volume."
+  fi
+  printf '%s' "$BODY" | jq -e --arg v "$version" '.state == "stopped" and .cordoned == true and ((.version // .instance_id // "") == $v)' >/dev/null ||
+    fail "The machine changed during the snapshot. The update was canceled instead of using a snapshot that may be stale."
+
   local next
   next="$(printf '%s' "$config" | jq -c --arg image "$IMAGE" '.image = $image')"
-  call POST "/v1/apps/$APP/machines/$MACHINE" "$(jq -n --argjson c "$next" --arg v "$version" '{config: $c} + (if $v == "" then {} else {current_version: $v} end)')"
+  call POST "$machine_path" "$(jq -n --argjson c "$next" --arg v "$version" '{config: $c, skip_launch: true, skip_service_registration: true} + (if $v == "" then {} else {current_version: $v} end)')"
   case "$STATUS" in
     2??) ;;
-    *)
-      local refused="$STATUS"
-      call POST "/v1/apps/$APP/machines/$MACHINE/start"
-      fail "Fly refused to replace the image (HTTP $refused), so the old image was started again on the untouched volume. Snapshot $snapshot is kept."
-      ;;
+    *) fail "Fly refused to replace the image (HTTP $STATUS). The old image will be started again on the untouched volume. Snapshot $snapshot is kept." ;;
   esac
-  launch "$MACHINE"
   say "Replaced the image with $TARGET_NAME; waiting for it to answer."
-  if started "$MACHINE" && healthy "${EXPECTED_BUILD:-${TARGET_COMMIT:0:7}}"; then
-    say "$NAME now runs $TARGET_NAME and answers its health check. The snapshot $snapshot is what a restore would go back to."
-    return
+  if launch "$MACHINE"; then
+    restore_routing || fail "The new image started, but its wake-ups could not be turned back on."
+    if healthy "${EXPECTED_BUILD:-${TARGET_COMMIT:0:7}}"; then
+      say "$NAME now runs $TARGET_NAME and answers its health check. The snapshot $snapshot is what a restore would go back to."
+      return
+    fi
+  else
+    restore_routing || fail "The new image did not start, and its wake-ups could not be turned back on."
   fi
 
   say "$TARGET_NAME did not answer within ${HEALTHY_WITHIN}s, so the previous version is being put back."
