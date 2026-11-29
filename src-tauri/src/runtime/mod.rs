@@ -5,6 +5,7 @@ pub mod events;
 pub mod guard;
 mod outbox;
 pub mod prompt;
+mod recall;
 mod watch;
 
 pub use drain::{Drained, PickedUp};
@@ -815,6 +816,7 @@ struct Inner {
     workspace_lease: Mutex<Option<std::fs::File>>,
     handle: tokio::runtime::Handle,
     store: Store,
+    recall: recall::Recall,
     llm: LlmClient,
     config: RwLock<AppConfig>,
     settings_file: std::sync::OnceLock<std::path::PathBuf>,
@@ -888,6 +890,7 @@ pub struct OnDisk {
     pub skills: crate::skills::Skills,
     pub notebooks: crate::notebook::Notebooks,
     pub files: FileStore,
+    pub recall_model: Option<std::path::PathBuf>,
 }
 
 impl OnDisk {
@@ -897,6 +900,7 @@ impl OnDisk {
             skills: crate::skills::Skills::new(root.join("skills")),
             notebooks: crate::notebook::Notebooks::new(root.join("notebooks")),
             files: FileStore::new(root.join("files")),
+            recall_model: None,
         }
     }
 }
@@ -920,12 +924,14 @@ impl Runtime {
         disk: OnDisk,
         events: Arc<dyn EventSink>,
     ) -> Self {
-        let OnDisk { workspace, skills, notebooks, files } = disk;
+        let OnDisk { workspace, skills, notebooks, files, recall_model } = disk;
+        let recall = recall::Recall::start(&handle, store.clone(), recall_model);
         Self {
             inner: Arc::new(Inner {
                 workspace_lease: Mutex::new(None),
                 handle,
                 store,
+                recall,
                 llm,
                 config: RwLock::new(config),
                 settings_file: std::sync::OnceLock::new(),
@@ -3071,7 +3077,7 @@ impl Runtime {
                 .map(|e| e.id)
                 .chain(rendered.iter().copied())
                 .collect();
-            let recalled = self.recall(&card, &incoming, &shown, &reported);
+            let recalled = self.recall(&card, &incoming, &shown, &reported).await;
             prompt::add_recall(&mut messages, &recalled, &names, card.id, now_ms());
             let (presence, last_window) = self.presence();
             prompt::add_presence(&mut messages, &presence, last_window, card.id, now_ms());
@@ -3626,7 +3632,7 @@ impl Runtime {
         }
     }
 
-    fn recall(
+    async fn recall(
         &self,
         card: &AgentCard,
         incoming: &[&Envelope],
@@ -3634,27 +3640,18 @@ impl Runtime {
         reported: &[crate::domain::outcome::Outcome],
     ) -> Vec<crate::domain::recall::Card> {
         use crate::domain::recall;
-        let asked: Vec<String> = incoming.iter().flat_map(|e| recall::asked(e)).collect();
-        let Some(query) = recall::query(&asked.iter().map(String::as_str).collect::<Vec<_>>())
-        else {
-            return Vec::new();
-        };
+        let asked = incoming.iter().flat_map(|e| recall::asked(e)).collect();
         let routine = incoming.iter().any(|e| e.is_routine());
-        match self.inner.store.recall(card.group_id, &query, recall::CANDIDATES) {
-            Ok(ranked) => recall::pick(
-                ranked,
-                |found| {
-                    shown.contains(&found.message_id)
-                        || (found.said.is_empty()
-                            && reported.iter().any(|one| one.run_id == found.run_id))
-                },
-                recall::shown_for(routine),
-            ),
-            Err(err) => {
-                tracing::warn!(%err, "could not search what the operator said before");
-                Vec::new()
-            }
-        }
+        let ranked = self.inner.recall.search(&self.inner.store, card.group_id, asked).await;
+        recall::pick(
+            ranked,
+            |found| {
+                shown.contains(&found.message_id)
+                    || (found.said.is_empty()
+                        && reported.iter().any(|one| one.run_id == found.run_id))
+            },
+            recall::shown_for(routine),
+        )
     }
 
     fn only_recurring_firings(&self, batch: &[Envelope]) -> bool {

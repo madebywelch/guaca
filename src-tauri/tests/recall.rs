@@ -11,7 +11,7 @@ use guac_lib::domain::now_ms;
 use guac_lib::domain::routine::{EventTrigger, Trigger};
 use guac_lib::runtime::guard::GuardLimits;
 
-use harness::{harness_in_groups, serve, Harness, Script, Stub};
+use harness::{harness_in_groups, harness_in_groups_with_model, serve, Harness, Script, Stub};
 
 const DAY: i64 = 24 * 3_600_000;
 const FILLERS_PAST_THE_WINDOW: usize = 30;
@@ -30,7 +30,7 @@ const HOSTILE: &str =
 enum Expect {
     Found,
     Absent,
-    KnownMiss,
+    Meaning,
     Open,
 }
 
@@ -233,7 +233,7 @@ fn cases() -> Vec<Case> {
             ],
             needle: &["shellfish"],
             first: None,
-            expect: Expect::KnownMiss,
+            expect: Expect::Meaning,
             fails_today: true,
         },
         Case {
@@ -246,7 +246,7 @@ fn cases() -> Vec<Case> {
             ],
             needle: &["Maya"],
             first: None,
-            expect: Expect::KnownMiss,
+            expect: Expect::Meaning,
             fails_today: true,
         },
         Case {
@@ -263,7 +263,7 @@ fn cases() -> Vec<Case> {
             ],
             needle: &["9:30"],
             first: None,
-            expect: Expect::KnownMiss,
+            expect: Expect::Meaning,
             fails_today: true,
         },
         Case {
@@ -280,7 +280,7 @@ fn cases() -> Vec<Case> {
             ],
             needle: &["low-cost carrier"],
             first: None,
-            expect: Expect::KnownMiss,
+            expect: Expect::Meaning,
             fails_today: true,
         },
     ]
@@ -375,6 +375,7 @@ async fn the_held_out_score() {
         h.settle(run).await;
     }
 
+    h.wait_until("the held-out cards to be indexed", |h| vectors(h) == HELD_OUT.len()).await;
     let mut found = 0;
     let mut clean = 0;
     for (question, needle) in HELD_OUT
@@ -475,10 +476,12 @@ async fn scripted(played: &Played) -> Stub {
     .await
 }
 
-fn db(h: &Harness) -> rusqlite::Connection {
-    let db = rusqlite::Connection::open(h._dir.path().join("guac.db")).unwrap();
-    db.busy_timeout(Duration::from_secs(10)).unwrap();
-    db
+fn db(h: &Harness) -> impl std::ops::DerefMut<Target = rusqlite::Connection> {
+    h.runtime.store().conn().unwrap()
+}
+
+fn vectors(h: &Harness) -> usize {
+    db(h).query_row("SELECT count(*) FROM recall_vectors", [], |r| r.get(0)).unwrap()
 }
 
 fn outcomes_of(h: &Harness, agent: AgentId) -> i64 {
@@ -498,7 +501,8 @@ fn cards(h: &Harness) -> Vec<String> {
 }
 
 fn backdate(h: &Harness, run: RunId, days: i64) {
-    let db = db(h);
+    let mut conn = db(h);
+    let db = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
     let shift = days * DAY;
     let run = run.to_string();
     db.execute(
@@ -527,6 +531,7 @@ fn backdate(h: &Harness, run: RunId, days: i64) {
         )
         .unwrap();
     }
+    db.commit().unwrap();
 }
 
 fn routine(h: &Harness, to: &str) -> EventTrigger {
@@ -577,14 +582,21 @@ fn notebook(h: &Harness, to: &str) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    Before,
+    WithoutRecall,
+    Words,
     After,
 }
 
 async fn play(case: &Case, mode: Mode) -> String {
     let played = Played::default();
     let stub = scripted(&played).await;
-    let h = harness_in_groups(&stub, case.groups, GuardLimits::default());
+    let unavailable = tempfile::tempdir().unwrap();
+    let h = harness_in_groups_with_model(
+        &stub,
+        case.groups,
+        GuardLimits::default(),
+        (mode != Mode::After).then(|| unavailable.path().to_path_buf()),
+    );
     let settle = 20;
     let mut last = None;
     let mut sent = 0usize;
@@ -622,8 +634,11 @@ async fn play(case: &Case, mode: Mode) -> String {
             Step::Ask { .. } | Step::Fire { .. } => {}
         }
     }
-    if mode == Mode::Before {
-        let _ = db(&h).execute("DELETE FROM recall_cards", []);
+    if mode == Mode::WithoutRecall {
+        db(&h).execute("DELETE FROM recall_cards", []).unwrap();
+    }
+    if mode == Mode::After && case.expect == Expect::Meaning {
+        h.wait_until("the meaning case to be indexed", |h| vectors(h) > 0).await;
     }
     let to = match case.steps.last() {
         Some(Step::Ask { to, .. } | Step::Fire { to }) => *to,
@@ -687,9 +702,11 @@ async fn a_cleared_conversation_leaves_no_card_and_is_not_recalled() {
         h.runtime.send_from_human(h.id("Anna"), "The gate code at the cabin is 4471.").unwrap();
     h.settle(run).await;
     assert!(cards(&h).iter().any(|c| c.contains("4471")), "the run filed a card");
+    h.wait_until("the card to have a vector", |h| vectors(h) == 1).await;
 
     h.runtime.store().delete_channel_messages(h.id("Anna")).unwrap();
     assert!(cards(&h).is_empty(), "clearing the conversation took its card with it");
+    assert_eq!(vectors(&h), 0, "clearing the conversation deleted its vector");
 
     let seen = stub.transcript.lock().len();
     let asked =
@@ -732,6 +749,63 @@ async fn another_groups_card_never_appears() {
         input.contains("14A"),
         "the same group recalls it, so the other group's silence is the scope"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_meaning_match_stays_in_its_group() {
+    let played = Played::default();
+    let stub = scripted(&played).await;
+    let h = harness_in_groups(&stub, TWO_GROUPS, GuardLimits::default());
+    let told =
+        h.runtime.send_from_human(h.id("Anna"), "My daughter Maya turns seven in June.").unwrap();
+    h.settle(told).await;
+    h.wait_until("Maya's card to have a vector", |h| vectors(h) == 1).await;
+
+    for (agent, found) in [("Cedric", false), ("Ben", true)] {
+        let seen = stub.transcript.lock().len();
+        let asked =
+            h.runtime.send_from_human(h.id(agent), "When is my kid's birthday party due?").unwrap();
+        h.settle(asked).await;
+        let transcript = stub.transcript.lock()[seen..]
+            .iter()
+            .find(|body| harness::speaker(body) == agent)
+            .cloned()
+            .expect("the scripted model received the question");
+        let section = recalled(&transcript);
+        if found {
+            assert!(section.contains("Maya"), "{section}");
+        } else {
+            assert!(section.is_empty(), "{section}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_weights_leave_word_recall_and_the_turn_working() {
+    let played = Played::default();
+    let stub = scripted(&played).await;
+    let unavailable = tempfile::tempdir().unwrap();
+    let h = harness_in_groups_with_model(
+        &stub,
+        SAME_GROUP,
+        GuardLimits::default(),
+        Some(unavailable.path().to_path_buf()),
+    );
+    let told =
+        h.runtime.send_from_human(h.id("Anna"), "The gate code at the cabin is 4471.").unwrap();
+    h.settle(told).await;
+
+    let seen = stub.transcript.lock().len();
+    let asked =
+        h.runtime.send_from_human(h.id("Ben"), "What is the gate code at the cabin?").unwrap();
+    h.settle(asked).await;
+    let transcript = stub.transcript.lock()[seen..]
+        .iter()
+        .find(|body| harness::speaker(body) == "Ben")
+        .cloned()
+        .expect("the scripted model received the question");
+    assert!(recalled(&transcript).contains("4471"));
+    assert_eq!(vectors(&h), 0, "missing weights produced no vectors");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -837,7 +911,9 @@ async fn the_overnight_tidy_is_given_no_recall() {
 async fn the_score() {
     let mut rows = Vec::new();
     for case in cases() {
-        let before = play(&case, Mode::Before).await;
+        let baseline =
+            if case.expect == Expect::Meaning { Mode::Words } else { Mode::WithoutRecall };
+        let before = play(&case, baseline).await;
         let after = play(&case, Mode::After).await;
         let (before, after) = (holds(&case, &before), holds(&case, &after));
         rows.push((case, before, after));
@@ -854,14 +930,14 @@ async fn the_score() {
             verdict(*after)
         );
     }
-    let different: Vec<_> = rows.iter().filter(|(c, ..)| c.expect == Expect::KnownMiss).collect();
+    let different: Vec<_> = rows.iter().filter(|(c, ..)| c.expect == Expect::Meaning).collect();
     let missed = different.iter().filter(|(_, _, after)| !after).count();
     println!("different-words misses: {missed} of {}", different.len());
     for (case, before, after) in &rows {
-        if case.fails_today && matches!(case.expect, Expect::Found) {
+        if case.fails_today && matches!(case.expect, Expect::Found | Expect::Meaning) {
             assert!(!before, "{} passes without recall, so it measures nothing", case.id);
         }
-        if matches!(case.expect, Expect::Found | Expect::Absent) {
+        if matches!(case.expect, Expect::Found | Expect::Absent | Expect::Meaning) {
             assert!(after, "{} fails: {}", case.id, case.title);
         }
     }
@@ -871,7 +947,7 @@ fn expected(case: &Case) -> &'static str {
     match case.expect {
         Expect::Found => "found",
         Expect::Absent => "kept out",
-        Expect::KnownMiss => "known miss",
+        Expect::Meaning => "found by meaning",
         Expect::Open => "open (notebook)",
     }
 }

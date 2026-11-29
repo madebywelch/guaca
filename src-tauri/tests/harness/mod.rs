@@ -532,15 +532,24 @@ pub fn harness_in_groups(
     placed: &[(&str, Option<&str>)],
     limits: GuardLimits,
 ) -> Harness {
+    harness_in_groups_with_model(stub, placed, limits, None)
+}
+
+pub fn harness_in_groups_with_model(
+    stub: &Stub,
+    placed: &[(&str, Option<&str>)],
+    limits: GuardLimits,
+    model: Option<std::path::PathBuf>,
+) -> Harness {
     let crew: Vec<Member> = placed
         .iter()
         .map(|(name, group)| Member { name, skills: &["testing"], group: *group, prompt: "" })
         .collect();
-    harness_of(stub, &crew, limits)
+    build(stub, &crew, limits, E2bConfig::default(), KernelConfig::default(), model)
 }
 
 pub fn harness_of(stub: &Stub, crew: &[Member], limits: GuardLimits) -> Harness {
-    build(stub, crew, limits, E2bConfig::default(), KernelConfig::default())
+    build(stub, crew, limits, E2bConfig::default(), KernelConfig::default(), None)
 }
 
 pub fn harness_with_computer(stub: &Stub, names: &[&str], limits: GuardLimits) -> Harness {
@@ -551,6 +560,7 @@ pub fn harness_with_computer(stub: &Stub, names: &[&str], limits: GuardLimits) -
         limits,
         E2bConfig { api_key: "e2b-test".into(), ..Default::default() },
         KernelConfig::default(),
+        None,
     )
 }
 
@@ -562,6 +572,7 @@ pub fn harness_with_browser(stub: &Stub, names: &[&str], limits: GuardLimits) ->
         limits,
         E2bConfig::default(),
         KernelConfig { api_key: "kernel-test".into(), ..Default::default() },
+        None,
     )
 }
 
@@ -571,6 +582,7 @@ fn build(
     limits: GuardLimits,
     e2b: E2bConfig,
     kernel: KernelConfig,
+    recall_model: Option<std::path::PathBuf>,
 ) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("guac.db")).unwrap();
@@ -623,13 +635,9 @@ fn build(
     };
 
     let sink = RecordingSink::new();
-    let runtime = Runtime::new(
-        store,
-        LlmClient::new().unwrap(),
-        config,
-        OnDisk::under(dir.path()),
-        sink.clone(),
-    );
+    let mut disk = OnDisk::under(dir.path());
+    disk.recall_model = recall_model;
+    let runtime = Runtime::new(store, LlmClient::new().unwrap(), config, disk, sink.clone());
     runtime.start_all().unwrap();
 
     Harness { runtime, sink, ids, _dir: dir }

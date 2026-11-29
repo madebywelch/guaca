@@ -2212,6 +2212,27 @@ CREATE TRIGGER recall_cards_append_only BEFORE UPDATE ON recall_cards BEGIN
 END;
 "#,
     ),
+    (
+        83,
+        r#"
+CREATE VIRTUAL TABLE recall_vectors USING vec0(
+    card_id INTEGER PRIMARY KEY,
+    group_id TEXT PARTITION KEY,
+    agent_id TEXT,
+    embedding INT8[384] distance_metric=l2
+);
+CREATE TABLE recall_vector_jobs (card_id INTEGER PRIMARY KEY);
+CREATE TABLE recall_vector_backfill (before_id INTEGER NOT NULL);
+INSERT INTO recall_vector_backfill SELECT coalesce(max(id), 0) FROM recall_cards;
+CREATE TRIGGER recall_vector_queued AFTER INSERT ON recall_cards BEGIN
+    INSERT INTO recall_vector_jobs VALUES (new.id);
+END;
+CREATE TRIGGER recall_vector_forgotten AFTER DELETE ON recall_cards BEGIN
+    DELETE FROM recall_vector_jobs WHERE card_id = old.id;
+    DELETE FROM recall_vectors WHERE card_id = old.id;
+END;
+"#,
+    ),
 ];
 
 pub const DEFAULT_GROUP_ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -2235,6 +2256,7 @@ pub fn latest_version() -> i32 {
 }
 
 pub fn run(conn: &mut Connection) -> Result<i32, MigrationError> {
+    super::recall::register_vectors(conn)?;
     let enforced: bool = conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
     if enforced {
         conn.pragma_update(None, "foreign_keys", false)?;
@@ -2391,6 +2413,7 @@ mod tests {
         (80, "cfb92921daf974ffd88d8415551947ce65b6214fb8d895b9add4c29de403e54b"),
         (81, "5f81ca2cec639d751bad5b3560098720f54b3affaa3930930997b9898b1a64a9"),
         (82, "f538e384fc6162efc5c5b20dde3d4afd75fd0c2053f99b61973f802c52e10913"),
+        (83, "e49d9732e022a44b702f6d2d153e39491ebc73fd746920087425a09799db3c5e"),
     ];
 
     fn memory() -> Connection {

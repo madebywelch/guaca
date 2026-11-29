@@ -59,6 +59,9 @@ tower-http = { version = "0.6", features = ["fs", "cors", "trace"], optional = t
 hyper = { version = "1", optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
+sqlite-vec = "=0.1.9"
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "download-binaries"] }
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 r2d2 = "0.8"
 r2d2_sqlite = "0.25"
 
@@ -147,3 +150,6 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+[profile.release.package.sqlite-vec]
+opt-level = 3
