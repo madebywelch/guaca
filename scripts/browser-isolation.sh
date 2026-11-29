@@ -166,10 +166,23 @@ refused "IPv6 loopback" "http://[::1]:9222/json/version"
 refused "a public name that resolves to loopback" "http://127.0.0.1.nip.io:9222/json/version"
 refused "file://" "file:///etc/passwd"
 
-public="$(drive visit https://example.com/)"
-if [ "$(field title <<<"${public}")" = "Example Domain" ]; then pass "the browser loads a public page" "Example Domain"; else miss "the browser loads a public page" "${public}"; fi
+public=""
+public_url=""
+while IFS=$'\t' read -r url title; do
+  public="$(drive visit "${url}")"
+  if [ "$(field title <<<"${public}")" = "${title}" ]; then
+    public_url="${url}"
+    break
+  fi
+  note "${url} did not return ${title} (${public:0:300})"
+done < <(node -p 'require("./scripts/browser-pages.json").map(({ url, title }) => `${url}\t${title}`).join("\n")')
+if [ -n "${public_url}" ]; then
+  pass "the browser loads a public page" "${public_url}"
+else
+  miss "the browser loads a public page" "no public site returned its expected title"
+fi
 
-webrtc="$(drive webrtc https://example.com/)"
+webrtc="$(drive webrtc "${public_url:-about:blank}")"
 udp="$(field udp <<<"${webrtc}")"
 if [ "${udp}" = "[]" ]; then pass "WebRTC gathers no UDP candidate" "none"; else miss "WebRTC gathers no UDP candidate" "${webrtc}"; fi
 
