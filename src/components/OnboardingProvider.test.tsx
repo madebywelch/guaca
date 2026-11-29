@@ -331,6 +331,22 @@ it("says in plain words that the endpoint could not be reached, and gives the te
   );
 });
 
+it("names the plan, not the API key's endpoint, when the test after a plan sign-in cannot reach it", async () => {
+  mocks.subscriptionStatus.mockResolvedValue(account);
+  mocks.testConnection.mockRejectedValue({
+    kind: "endpointUnreachable",
+    message: "could not reach https://chatgpt.com/backend-api/codex: error sending request",
+  });
+  await draw();
+  chatgpt();
+  submit();
+  const said = (await screen.findByRole("alert")).textContent ?? "";
+  expect(said).toBe(
+    "Your host could not reach ChatGPT. Check that the host can reach the internet, then test again.",
+  );
+  expect(said).not.toContain("openrouter");
+});
+
 it("says a saved key was refused, and forgets it once another way to pay is chosen", async () => {
   useStore.setState({ settings: stored({ apiKeySet: true }) });
   mocks.testConnection.mockRejectedValue({ kind: "keyRejected", message: "rejected" });
@@ -684,7 +700,7 @@ it("offers host Claude sign-in even when borrowed sign-ins are unavailable", asy
   await draw();
   fireEvent.click(screen.getByRole("button", { name: /^Claude subscription/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Sign in with Claude" }));
-  await screen.findByRole("link", { name: "https://example.com/claude" });
+  await screen.findByRole("link", { name: "Open the Claude sign-in page" });
   fireEvent.click(screen.getByRole("button", { name: /^ChatGPT subscription/ }));
   expect(mocks.cancelClaudeSignin).toHaveBeenCalledWith("host-session");
 });
@@ -704,13 +720,15 @@ it("keeps testing disabled until Claude sign-in succeeds, including failures", a
   await act(async () =>
     signingIn.reject({ kind: "claudeSignin", message: "Claude sign-in timed out." }),
   );
-  await screen.findByText("Claude sign-in timed out.");
+  await screen.findByText(
+    "Claude sign-in timed out. Press Try again to get a new sign-in page and code.",
+  );
   expect(test.disabled).toBe(true);
   expect(mocks.testConnection).not.toHaveBeenCalled();
   mocks.beginClaudeSignin.mockResolvedValue({ id: "retry", url: "https://example.com/claude" });
   mocks.completeClaudeSignin.mockResolvedValue({ signedIn: true });
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  fireEvent.change(await screen.findByLabelText("Code from browser"), {
+  fireEvent.change(await screen.findByLabelText("Code from Claude"), {
     target: { value: "code" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Submit code" }));

@@ -10,6 +10,16 @@ use tokio::task::JoinHandle;
 
 const EXPIRES: Duration = Duration::from_secs(15 * 60);
 const STARTS_WITHIN: Duration = Duration::from_secs(30);
+const SAYS_WHY_WITHIN: Duration = Duration::from_millis(500);
+const VISIT: &str = "If the browser didn't open, visit:";
+const UNREADABLE: [&str; 2] = [
+    "Invalid code. Please make sure the full code was copied.",
+    "That doesn't look like the full code. Copy all of it, including the # in the middle.",
+];
+const REFUSED: [&str; 2] = [
+    "Couldn't log in: That code wasn't accepted.",
+    "Login failed: Request failed with status code 400",
+];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +49,7 @@ enum Outcome {
     SignedIn,
     Failed,
     InvalidCode,
+    Refused,
     Cancelled,
     Expired,
 }
@@ -144,6 +155,7 @@ impl Signin {
             Outcome::Cancelled => Err("Claude sign-in was cancelled."),
             Outcome::Expired => Err("Claude sign-in timed out."),
             Outcome::InvalidCode => Err("Claude couldn't read that code; copy the full code."),
+            Outcome::Refused => Err("Claude didn't accept that code. Each code works once, for the sign-in that showed it."),
             Outcome::Failed => Err("Claude sign-in didn't finish."),
         }
     }
@@ -176,12 +188,24 @@ async fn run(
         return Outcome::Failed;
     };
     let Some(stderr) = child.stderr.take() else { return Outcome::Failed };
-    let result = tokio::select! {
-        result = perform(program, &mut child, url_tx, code_rx) => if result { Outcome::SignedIn } else { Outcome::Failed },
-        _ = invalid_code(stderr) => Outcome::InvalidCode,
-        _ = cancel.changed() => Outcome::Cancelled,
-        _ = expired => Outcome::Expired,
+    let rejection = rejection(stderr);
+    tokio::pin!(rejection);
+    let raced = tokio::select! {
+        result = perform(program, &mut child, url_tx, code_rx) => result.then_some(Outcome::SignedIn),
+        rejected = &mut rejection => Some(rejected),
+        _ = cancel.changed() => Some(Outcome::Cancelled),
+        _ = expired => Some(Outcome::Expired),
     };
+    let result = match raced {
+        Some(outcome) => outcome,
+        None => {
+            tokio::time::timeout(SAYS_WHY_WITHIN, &mut rejection).await.unwrap_or(Outcome::Failed)
+        }
+    };
+    finish(child, result).await
+}
+
+async fn finish(mut child: tokio::process::Child, result: Outcome) -> Outcome {
     if child.try_wait().ok().flatten().is_none() {
         let _ = child.kill().await;
     }
@@ -189,7 +213,7 @@ async fn run(
     result
 }
 
-async fn invalid_code(stderr: tokio::process::ChildStderr) {
+async fn rejection(stderr: tokio::process::ChildStderr) -> Outcome {
     let mut lines = BufReader::new(stderr);
     let mut line = Vec::new();
     loop {
@@ -199,12 +223,29 @@ async fn invalid_code(stderr: tokio::process::ChildStderr) {
             Ok(_) if line.len() > 8192 => std::future::pending::<()>().await,
             Ok(_) => {}
         }
-        if line.strip_suffix(b"\n").unwrap_or(&line)
-            == b"Invalid code. Please make sure the full code was copied."
-        {
-            return;
+        let Ok(text) = std::str::from_utf8(&line) else { continue };
+        let text = text.trim();
+        if UNREADABLE.contains(&text) {
+            return Outcome::InvalidCode;
+        }
+        if REFUSED.iter().any(|refused| text.starts_with(refused)) {
+            return Outcome::Refused;
         }
     }
+}
+
+fn trusted(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else { return false };
+    let place = (parsed.host_str(), parsed.path());
+    parsed.scheme() == "https"
+        && matches!(
+            place,
+            (Some("claude.com"), "/cai/oauth/authorize") | (Some("claude.ai"), "/oauth/authorize")
+        )
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_none()
+        && parsed.fragment().is_none()
 }
 
 async fn perform(
@@ -217,6 +258,7 @@ async fn perform(
     let Some(mut stdin) = child.stdin.take() else { return false };
     let mut lines = BufReader::new(stdout);
     let mut line = Vec::new();
+    let mut visit = false;
     let url = loop {
         line.clear();
         match (&mut lines).take(8193).read_until(b'\n', &mut line).await {
@@ -225,20 +267,22 @@ async fn perform(
             Ok(_) => {}
         }
         let Ok(text) = std::str::from_utf8(&line) else { return false };
-        if let Some(url) = text.trim().strip_prefix("If the browser didn't open, visit: ") {
-            let Ok(parsed) = reqwest::Url::parse(url) else { return false };
-            if parsed.scheme() != "https"
-                || parsed.host_str() != Some("claude.com")
-                || !parsed.username().is_empty()
-                || parsed.password().is_some()
-                || parsed.port().is_some()
-                || parsed.fragment().is_some()
-                || parsed.path() != "/cai/oauth/authorize"
-            {
-                return false;
+        let text = text.trim();
+        let candidate = match text.strip_prefix(VISIT) {
+            Some(rest) => {
+                visit = true;
+                rest.trim()
             }
-            break url.to_owned();
+            None if visit => text,
+            None => continue,
+        };
+        if candidate.is_empty() {
+            continue;
         }
+        if !trusted(candidate) {
+            return false;
+        }
+        break candidate.to_owned();
     };
     if url_tx.send(url).is_err() {
         return false;
@@ -266,6 +310,93 @@ mod tests {
     }
 
     const PROMPTS: &str = "printf \"Opening browser to sign in…\\nIf the browser didn't open, visit: https://claude.com/cai/oauth/authorize?state=test\\nPaste code here if prompted > \"";
+
+    const PROMPTS_NOW: &str = "printf \"Opening browser to sign in…\\nIf the browser didn't open, visit:\\nhttps://claude.ai/oauth/authorize?z-test\\nPaste code here if prompted > \"";
+
+    const SIGNED_IN: &str = "if [ \"$2\" = status ]; then printf '%s' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'; exit 0; fi";
+
+    #[tokio::test]
+    async fn the_current_programs_address_on_its_own_line_is_read() {
+        let (_dir, path) = program(&format!(
+            "{SIGNED_IN}\n{PROMPTS_NOW}\nread code\n[ \"$code\" = 'one-time-code#state' ]"
+        ));
+        let signin = Signin::default();
+        let started = signin.begin(&path).await.unwrap();
+        assert_eq!(started.url, "https://claude.ai/oauth/authorize?z-test");
+        assert!(
+            signin.complete(&started.id, "one-time-code#state".into()).await.unwrap().signed_in
+        );
+    }
+
+    #[tokio::test]
+    async fn an_address_that_returns_to_a_loopback_listener_is_never_shown() {
+        for printed in [
+            "If the browser didn't open, visit: http://localhost:54545/callback?code=x",
+            "If the browser didn't open, visit:\\nhttp://127.0.0.1:54545/callback",
+            "If the browser didn't open, visit:\\nhttps://claude.ai:8443/oauth/authorize?z",
+            "If the browser didn't open, visit:\\nhttps://claude.ai.example.com/oauth/authorize?z",
+            "If the browser didn't open, visit:\\nsomething else entirely",
+        ] {
+            let (_dir, path) = program(&format!("printf \"{printed}\\n\"\nsleep 60"));
+            let result =
+                tokio::time::timeout(Duration::from_secs(5), Signin::default().begin(&path)).await;
+            assert!(result.unwrap().is_err(), "{printed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_current_programs_word_for_a_partial_code_ends_the_wait_at_once() {
+        let (_dir, path) = program(&format!(
+            "{PROMPTS_NOW}\nread code\nprintf '%s\\n' \"That doesn't look like the full code. Copy all of it, including the # in the middle.\" >&2\nexec sleep 60"
+        ));
+        let signin = Signin::default();
+        let started = signin.begin(&path).await.unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            signin.complete(&started.id, "half".into()),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err("Claude couldn't read that code; copy the full code.")));
+    }
+
+    #[tokio::test]
+    async fn a_code_the_service_refused_says_so_for_either_release() {
+        for (prompts, refusal) in [
+            (PROMPTS_NOW, "Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code."),
+            (PROMPTS, "Login failed: Request failed with status code 400"),
+        ] {
+            let (_dir, path) =
+                program(&format!("{prompts}\nread code\nprintf '%s\\n' \"{refusal}\" >&2\nexit 1"));
+            let signin = Signin::default();
+            let started = signin.begin(&path).await.unwrap();
+            let result = tokio::time::timeout(
+                Duration::from_secs(5),
+                signin.complete(&started.id, "abc#def".into()),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(result, Err(message) if message.starts_with("Claude didn't accept that code.")),
+                "{refusal}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failure_the_program_does_not_explain_is_still_reported() {
+        let (_dir, path) =
+            program(&format!("{PROMPTS_NOW}\nread code\necho 'something odd' >&2\nexit 1"));
+        let signin = Signin::default();
+        let started = signin.begin(&path).await.unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            signin.complete(&started.id, "a#b".into()),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err("Claude sign-in didn't finish.")));
+    }
 
     #[tokio::test]
     async fn the_program_receives_the_browser_code_and_confirms_its_own_status() {

@@ -259,9 +259,14 @@ there. The image has `node`, so `npx` servers run as they are; a `uvx` server
 needs `uv` installed in it first.
 
 The backend may run the official Claude CLI under its own user, for turns paid
-for by a Claude plan. Guaca does not import the laptop's credentials or provide
-a Claude.ai login flow. Configure the CLI on the backend, as described under
-**Programs inside the container** below. This applies to an operator-controlled
+for by a Claude plan. Guaca does not import the laptop's credentials. Sign the
+program in from **Settings → Provider** or the first run, in any browser that
+reaches the host, or the Mac app connected to it: the host starts the program's
+own sign-in, the page links to Claude's sign-in page, and the code Claude shows
+there is pasted back into the page and handed to that same program, which keeps
+the credential in the host's home directory. Nothing of it passes through
+guaca.bot. **Programs inside the container** below has the same sign-in from a
+terminal. This applies to an operator-controlled
 workspace; offering consumer subscription routing as a managed service is a
 separate product and policy question.
 
@@ -435,8 +440,9 @@ shape, same sentences.
 Account sign-in and OAuth-enabled MCP plugins use authorization code with
 PKCE. The original embedded runtime bound a loopback port before naming the
 redirect. The server runtime uses `/v1/oauth/callback` on the origin through
-which the operator reaches the workspace. ChatGPT device sign-in does not
-redirect to this route.
+which the operator reaches the workspace. Plan sign-ins never redirect to this
+route: ChatGPT's is a device code the host polls for, and Claude's is a code the
+person pastes back.
 
 `Landing` is the seam. `Loopback` binds the port; `Served` files the flow
 under its `state` in a map the daemon holds, and names the route on the
@@ -797,8 +803,9 @@ programs on the host. `docker-compose.yml` explicitly forwards the optional
 inference key entered in Guaca Settings is separate and is never silently
 reused by it.
 
-For a personally operated backend, sign in as the container's `guaca` user
-(the default), after starting it:
+Settings and the first run sign the program in from any browser, as above. From
+a terminal on a personally operated backend, sign in as the container's `guaca`
+user (the default), after starting it:
 
 ```sh
 docker compose exec guacad claude auth login
@@ -1282,6 +1289,14 @@ the host answers, which is how Chromium gets its security fixes, and
 Account sign-in works from a space as from any host
 reached over the network: guaca.bot shows the space's `fly.dev` address on its
 approval page and sends the browser back only after the person agrees.
+Plan sign-ins work in a space as on any host reached over the network, and
+neither goes through guaca.bot. The ChatGPT plan shows a one-time code, the
+person enters it on OpenAI's own page from any device, and the host collects the
+sign-in itself. The Claude plan links to Claude's own page, and the code Claude
+shows there is pasted back into Guaca and handed to the `claude` program on the
+host. The `deploy/space/prove.py` run does not sign in to either; the
+`chatgptremote` and `clauderemote` scenarios in `scripts/e2e/scenarios.py` drive
+both against stand-ins for the providers.
 
 ### Measured, and the size chosen
 

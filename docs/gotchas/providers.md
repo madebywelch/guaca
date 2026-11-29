@@ -37,6 +37,17 @@ the code is `llm/codex.rs`, `llm/claude.rs` and `subscription.rs`.
   That is not tidiness. It is the difference between a group and a group that can
   send mail from the operator's own inbox because they connected Gmail in a
   terminal last week.
+- **The `claude` sign-in is read off the program's own words, and those changed
+  between releases.** 2.1.260, which the image pins, prints `If the browser
+  didn't open, visit: <address>` on one line, on `claude.com/cai/oauth/authorize`.
+  2.1.332 puts the address on the next line, on `claude.ai/oauth/authorize`, and
+  words a partial code and a refused code differently. Read for the old line
+  only, a box with a current `claude` waited thirty seconds and said the sign-in
+  timed out, and a partial code left the page saying "Signing in…" until the
+  attempt expired. Both shapes are read, both addresses are the only ones
+  accepted, and `claude_signin.rs` holds each release's exact output in its
+  tests. Bumping `CLAUDE_CODE_VERSION` means running `claude auth login` once by
+  hand and comparing.
 - **A reply on that provider lands whole, and the thinking is what moves.** The
   answer is a JSON document still being written, so streaming it would mean
   drawing a half-decoded escape into a channel, which is worse than a message

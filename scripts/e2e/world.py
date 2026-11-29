@@ -384,10 +384,23 @@ class Updater:
         self.sock.close()
 
 
+def reachable_address() -> str:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+            address = probe.getsockname()[0]
+        except OSError:
+            address = ""
+    if not address or address.startswith("127.") or address == "0.0.0.0":
+        raise Failed("this machine has no address but loopback, so a host reached over the network cannot be shown")
+    return address
+
+
 class Host:
 
     def __init__(self, scratch: Path, evidence: Path, egress: Egress, binary: Path,
-                 minute_ms: int | None = None, updater: Path | None = None) -> None:
+                 minute_ms: int | None = None, updater: Path | None = None,
+                 address: str = "127.0.0.1") -> None:
         self.root = scratch / "host"
         self.home = scratch / "home"
         for directory in (self.root, self.home):
@@ -397,6 +410,8 @@ class Host:
         self.updater = updater
         self.slack_api: str | None = None
         self.egress = egress
+        self.address = address
+        self.env: dict[str, str] = {}
         self.port = 0
         self.token = secrets.token_hex(32)
         self.db = self.root / "data/guac.db"
@@ -406,7 +421,7 @@ class Host:
 
     @property
     def origin(self) -> str:
-        return f"http://127.0.0.1:{self.port}"
+        return f"http://{self.address}:{self.port}"
 
     @property
     def invitation(self) -> str:
@@ -419,7 +434,7 @@ class Host:
             "TZ": "UTC",
             "LANG": "C.UTF-8",
             "GUACA_ROOT": str(self.root),
-            "GUACA_BIND": f"127.0.0.1:{self.port}",
+            "GUACA_BIND": f"{self.address}:{self.port}",
             "GUACA_TOKEN": self.token,
             "GUACA_WEB": str(WEB),
             "GUAC_LOG": "guac=info,warn",
@@ -427,8 +442,10 @@ class Host:
             "HTTP_PROXY": self.egress.address,
             "HTTPS_PROXY": self.egress.address,
             "ALL_PROXY": self.egress.address,
-            "NO_PROXY": "127.0.0.1,localhost",
+            "NO_PROXY": f"127.0.0.1,localhost,{self.address}",
         }
+        for name, value in self.env.items():
+            env[name] = f"{value}:{env[name]}" if name == "PATH" else value
         if self.minute_ms:
             env["GUACA_PROBE_MINUTE_MS"] = str(self.minute_ms)
         if self.slack_api:
@@ -448,7 +465,7 @@ class Host:
         if self.proc.poll() is not None:
             raise Failed(f"the Host exited with status {self.proc.returncode}; see host.log")
         if not self.port:
-            ready = re.search(r"guacad ready addr=127\.0\.0\.1:(\d+)",
+            ready = re.search(rf"guacad ready addr={re.escape(self.address)}:(\d+)",
                               self.log_text().split(f"---- start {self.starts} ----")[-1])
             if not ready:
                 return False
@@ -517,7 +534,7 @@ class Host:
 class World:
 
     def __init__(self, scenario: str, run: int, evidence_root: Path, clock_minute_ms: int | None = None,
-                 binary: Path | None = None, updater: bool = False) -> None:
+                 binary: Path | None = None, updater: bool = False, remote: bool = False) -> None:
         self.scenario = scenario
         self.run = run
         self.scratch = SCRATCH / uuid.uuid4().hex[:12]
@@ -538,7 +555,8 @@ class World:
         self.updater = Updater(self.scratch / "updater.sock", self.evidence) if updater else None
         self.host = Host(self.scratch, self.evidence, self.egress,
                          binary or (GUACAD_CLOCK if clock_minute_ms else GUACAD), clock_minute_ms,
-                         self.updater.path if self.updater else None)
+                         self.updater.path if self.updater else None,
+                         reachable_address() if remote else "127.0.0.1")
         self.browser: Browser | None = None
         self.slack = None
 
@@ -565,6 +583,9 @@ class World:
             invitation = invitation.replace("127.0.0.1", hostname, 1)
             flags = [f"--host-resolver-rules=MAP {hostname} 127.0.0.1",
                      f"--proxy-bypass-list={hostname}"]
+        elif self.host.address != "127.0.0.1":
+            flags = [f"--proxy-bypass-list={self.host.address}",
+                     f"--unsafely-treat-insecure-origin-as-secure={self.host.origin}"]
         self.browser = Browser(self.scratch / f"browser-{self.host.starts}/profile",
                                proxy=self.browser_egress.address, flags=flags)
         self.browser.listen(self._on_page)

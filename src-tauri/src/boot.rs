@@ -82,7 +82,7 @@ pub async fn open(
         config::save(&config_path, &app_config)
             .map_err(|err| format!("could not save webhook settings: {err}"))?;
     }
-    let subscription = Arc::new(Subscription::open(paths.config.join("subscription.json")));
+    let subscription = Arc::new(subscription_store(paths.config.join("subscription.json")));
     let account = Arc::new(account_store(paths.config.join("account.json")));
 
     let runtime = Runtime::with_handle(
@@ -191,6 +191,16 @@ pub fn recover(store: &Store) -> Result<crate::db::Recovered, String> {
         );
     }
     Ok(recovered)
+}
+
+pub fn subscription_store(path: PathBuf) -> Subscription {
+    match std::env::var("GUACA_CHATGPT_ISSUER") {
+        Ok(issuer) if !issuer.trim().is_empty() => {
+            tracing::warn!("using an overridden ChatGPT sign-in issuer");
+            Subscription::open_at(path, issuer.trim(), crate::llm::codex::DEFAULT_BASE_URL)
+        }
+        _ => Subscription::open(path),
+    }
 }
 
 pub fn account_store(path: PathBuf) -> Account {

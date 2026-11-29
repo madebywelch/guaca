@@ -45,7 +45,12 @@ function endpoint(value: string): string {
 
 export function explainFailure(
   failure: unknown,
-  { name, address, savedOnly }: { name: string; address: string; savedOnly: boolean },
+  {
+    name,
+    address,
+    savedOnly,
+    plan = false,
+  }: { name: string; address: string; savedOnly: boolean; plan?: boolean },
 ): { keyError: string; error: string } {
   if (isCommandError(failure) && failure.kind === "keyRejected")
     return {
@@ -53,6 +58,11 @@ export function explainFailure(
         ? `${name} did not accept the saved key. Paste a new key, then test again.`
         : `${name} did not accept that key. Check that you pasted all of it, or create a new key there, then test again.`,
       error: "",
+    };
+  if (isCommandError(failure) && failure.kind === "endpointUnreachable" && plan)
+    return {
+      keyError: "",
+      error: `Your host could not reach ${name}. Check that the host can reach the internet, then test again.`,
     };
   if (isCommandError(failure) && failure.kind === "endpointUnreachable")
     return {
@@ -354,10 +364,13 @@ export function OnboardingProvider({
       onConnected();
     } catch (failure) {
       if (!live()) return;
+      const plan = provider === "chatgpt" || provider === "claude";
       const said = explainFailure(failure, {
-        name: preset?.name ?? "This endpoint",
+        name:
+          provider === "chatgpt" ? "ChatGPT" : plan ? "Claude" : (preset?.name ?? "This endpoint"),
         address: baseUrl.trim(),
         savedOnly: savedKey && !apiKey.trim(),
+        plan,
       });
       if (said.keyError) setKeyError(said.keyError);
       else setError(said.error);

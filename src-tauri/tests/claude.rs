@@ -1,3 +1,5 @@
+mod harness;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -6,6 +8,9 @@ use guac_lib::config::{InferenceConfig, Provider};
 use guac_lib::llm::openrouter::{ChatMessage, ChatRequest, LlmClient, LlmError, Token, ToolSpec};
 
 const MARKER: &str = "guaca-conversation-arrived";
+const SIGNIN_PAGE: &str = "https://claude.ai/oauth/authorize?z-stand-in";
+const PASTED: &str = "the-code-claude-showed#its-state";
+const CREDENTIAL: &str = "claude-credential-only-the-program-holds";
 
 fn stand_in() -> PathBuf {
     static ONCE: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
@@ -34,6 +39,18 @@ fn write_stand_in(dir: &Path) {
          for a in \"$@\"; do case \"$a\" in *guaca-record=*) record=\"${{a##*guaca-record=}}\" ;; esac; done\n\
          [ -n \"$record\" ] && pwd -P > \"$record\"\n\
          if [ \"$1\" = '--version' ]; then echo 'stand-in'; exit 0; fi\n\
+         kept=\"$(dirname \"$0\")/signed-in\"\n\
+         if [ \"$1 $2\" = 'auth status' ]; then\n\
+           if [ -f \"$kept\" ]; then printf '%s' '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"subscriptionType\":\"max\"}}'; else printf '%s' '{{\"loggedIn\":false}}'; fi\n\
+           exit 0\n\
+         fi\n\
+         if [ \"$1 $2\" = 'auth login' ]; then\n\
+           printf 'Opening browser to sign in\\342\\200\\246\\nIf the browser didn'\\''t open, visit:\\n{SIGNIN_PAGE}\\nPaste code here if prompted > '\n\
+           read code\n\
+           if [ \"$code\" = '{PASTED}' ]; then printf '%s' '{CREDENTIAL}' > \"$kept\"; exit 0; fi\n\
+           echo \"Couldn't log in: That code wasn't accepted. Sign in again to get a new code.\" >&2\n\
+           exit 1\n\
+         fi\n\
          input=$(cat)\n\
          case \"$input\" in\n\
            *'{MARKER}'*) ;;\n\
@@ -237,4 +254,137 @@ async fn the_real_program_still_answers_in_the_shape_this_build_reads() {
     let usage = completion.usage.expect("the program reports what it read");
     assert!(usage.prompt_tokens > 0);
     assert_eq!(usage.cost, None);
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn a_claude_sign_in_finishes_on_a_host_reached_over_the_network() {
+    use harness::{
+        drained, from_afar, space, space_events, IN_A_BROWSER, IN_THE_MAC_APP, SPACE_TOKEN,
+    };
+    use serde_json::json;
+
+    let program = stand_in();
+    let (addr, dir) = space().await;
+    let mut events = space_events(addr).await;
+
+    for origin in [IN_A_BROWSER, IN_THE_MAC_APP] {
+        let _ = std::fs::remove_file(program.join("signed-in"));
+        let (_, before) =
+            from_afar(addr, origin, Some(SPACE_TOKEN), "claude_signin_status", json!({})).await;
+        assert_eq!(before["ok"]["signedIn"], false, "{origin}: {before}");
+
+        let (status, begun) =
+            from_afar(addr, origin, Some(SPACE_TOKEN), "begin_claude_signin", json!({})).await;
+        assert_eq!(status, 200, "{origin}: {begun}");
+        assert_eq!(begun["ok"]["url"], SIGNIN_PAGE, "{origin}: the provider's own page");
+        let id = begun["ok"]["id"].as_str().unwrap().to_string();
+
+        for token in [None, Some("a-guess-at-the-token")] {
+            for (name, args) in [
+                ("complete_claude_signin", json!({ "id": id, "code": PASTED })),
+                ("cancel_claude_signin", json!({ "id": id })),
+                ("claude_signin_status", json!({})),
+                ("begin_claude_signin", json!({})),
+            ] {
+                let (status, answer) = from_afar(addr, origin, token, name, args).await;
+                assert_eq!(status, 401, "{origin} {name} without the token: {answer}");
+            }
+        }
+
+        let (status, done) = from_afar(
+            addr,
+            origin,
+            Some(SPACE_TOKEN),
+            "complete_claude_signin",
+            json!({ "id": id, "code": PASTED }),
+        )
+        .await;
+        assert_eq!(status, 200, "{origin}: {done}");
+        assert_eq!(done["ok"]["signedIn"], true, "{origin}: {done}");
+
+        let (status, again) = from_afar(
+            addr,
+            origin,
+            Some(SPACE_TOKEN),
+            "complete_claude_signin",
+            json!({ "id": id, "code": PASTED }),
+        )
+        .await;
+        assert_eq!(again["err"]["message"], "Claude sign-in is no longer active.", "{status}");
+
+        let (_, settings) =
+            from_afar(addr, origin, Some(SPACE_TOKEN), "get_settings", json!({})).await;
+        let (_, after) =
+            from_afar(addr, origin, Some(SPACE_TOKEN), "claude_signin_status", json!({})).await;
+        assert_eq!(after["ok"]["signedIn"], true, "{origin}");
+        for answer in [&begun, &done, &settings, &after] {
+            assert!(!answer.to_string().contains(CREDENTIAL), "{origin}: {answer}");
+            assert!(!answer.to_string().contains(PASTED), "{origin}: {answer}");
+        }
+
+        let (_, saved) = from_afar(
+            addr,
+            origin,
+            Some(SPACE_TOKEN),
+            "update_settings",
+            json!({ "patch": { "provider": "claude" } }),
+        )
+        .await;
+        assert_eq!(saved["ok"]["provider"], "claude", "{origin}: {saved}");
+        let (status, tested) = from_afar(
+            addr,
+            origin,
+            Some(SPACE_TOKEN),
+            "test_connection",
+            json!({ "patch": { "provider": "claude" } }),
+        )
+        .await;
+        assert_eq!(status, 200, "{origin}: a turn runs on the plan: {tested}");
+    }
+
+    let (_, refused) =
+        from_afar(addr, IN_A_BROWSER, Some(SPACE_TOKEN), "begin_claude_signin", json!({})).await;
+    let id = refused["ok"]["id"].as_str().unwrap().to_string();
+    let (_, refused) = from_afar(
+        addr,
+        IN_A_BROWSER,
+        Some(SPACE_TOKEN),
+        "complete_claude_signin",
+        json!({ "id": id, "code": "an-old-code#from-before" }),
+    )
+    .await;
+    assert!(
+        refused["err"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("Claude didn't accept that code."),
+        "{refused}"
+    );
+
+    let seen = drained(&mut events);
+    assert!(!seen.contains(CREDENTIAL) && !seen.contains(PASTED), "an event carried the sign-in");
+    for entry in walkdir(dir.path()) {
+        let text = std::fs::read(&entry).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        assert!(!text.contains(CREDENTIAL), "{} holds the credential", entry.display());
+        assert!(!text.contains(PASTED), "{} holds the code", entry.display());
+    }
+}
+
+#[cfg(feature = "server")]
+fn walkdir(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found
 }

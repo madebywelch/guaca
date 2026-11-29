@@ -4612,6 +4612,30 @@ input[type="file"]:disabled {
   text-decoration: underline;
 }
 
+.claude-signin__steps {
+  margin: var(--space-3) 0;
+  padding-left: var(--space-5);
+  list-style: decimal;
+}
+
+.claude-signin__steps + .hint {
+  margin: 0 0 var(--space-4);
+}
+
+.claude-signin [role="alert"] {
+  color: var(--danger);
+}
+
+.claude-signin__steps li + li {
+  margin-top: var(--space-1);
+}
+
+.claude-signin__address {
+  font-size: var(--type-meta);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 .settings__pane .claude-signin {
   font-size: var(--type-support);
   line-height: var(--lead-ui);
