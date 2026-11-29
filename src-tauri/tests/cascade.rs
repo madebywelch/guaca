@@ -6801,12 +6801,13 @@ async fn a_message_taken_into_a_turn_the_process_dies_in_is_reported_with_it() {
     let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let calls = Arc::new(AtomicUsize::new(0));
     let stub = gated_researcher(gate.clone(), calls.clone()).await;
-    let h = harness(&stub, &["Researcher"], GuardLimits::default());
+    let (h, host) = CrashHost::start(|| harness(&stub, &["Researcher"], GuardLimits::default()));
     let researcher = h.id("Researcher");
     let (first, second) = taken_in_mid_turn(&h, &stub, &gate, &calls).await;
     let settled_while_read = settled_on(&h.sink, second);
 
-    h.runtime.stop_agent(researcher);
+    drop(host);
+    drop(h.runtime);
     let store = Store::open(&h._dir.path().join("guac.db")).unwrap();
     let recovered = guac_lib::boot::recover(&store).unwrap();
     assert_eq!(recovered.interrupted, 2, "both messages the dead turn held are reported");
