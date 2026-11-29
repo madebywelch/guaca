@@ -27,8 +27,7 @@ A channel is a conversation between a person and agents, so it is drawn as one.
 An audit counted eight different left edges for text within 106 pixels of each
 other: a time gutter, a face lane, vertical rules, footnote numbers and the
 text beside each. The brief, result, hand-off, question, and error boxes start
-at `--column-inset`. `--column-face` reserves the face lane so the words in an
-agent's turn and the person's brief share a left edge.
+at `--column-inset`. `--column-face` reserves the face lane in an agent's turn.
 
 **An agent's turn is its face, name and time on one line.** `.msg__head` is the
 face at `xs`, the name in the strong interface role and the time in meta, and
@@ -42,8 +41,8 @@ cut by their rule.
 
 **The person's turn is upright in a tinted bubble.** `.msg__bubble` is on
 `--wash`, a tint of the text color, with the card corner. The page itself is
-`--sunken`, so a bubble of that fill would vanish into it. Its words start on
-the same edge as an agent's body.
+`--sunken`, so a bubble of that fill would vanish into it. The person's text
+has equal padding on both sides of its bubble.
 It has no head: the bubble is the one shape on the page that is yours, and its
 article is named "You" with the time for a screen reader. A long one is
 clamped to three lines with Show all under it: the person already knows what

@@ -1310,7 +1310,7 @@ TWO_EDGES = """(() => {
   const lefts = new Set();
   const walk = document.createTreeWalker(log, NodeFilter.SHOW_TEXT);
   for (let node = walk.nextNode(); node; node = walk.nextNode()) {
-    if (!node.textContent.trim() || node.parentElement.closest('.handoff__card, .handoff__fold, .msg__head, .footnote')) continue;
+    if (!node.textContent.trim() || node.parentElement.closest('.handoff__card, .handoff__fold, .msg__head, .footnote, .msg__bubble')) continue;
     const range = document.createRange();
     range.selectNodeContents(node);
     const rect = range.getClientRects()[0];
@@ -1536,7 +1536,32 @@ def scenario_handoff(w: World) -> None:
             and re.search(r"\d+s", working_line(w)) and ui.find("button", "Stop"),
             observed=re.sub(r"\d+s", "Ns", working_line(w)))
     edges = ui.evaluate(TWO_EDGES)
-    w.check("text in the transcript starts on two left edges", len(edges) <= 2, observed=len(edges), detail=edges)
+    w.check("text outside the person's bubbles starts on at most two left edges",
+            len(edges) <= 2, observed=len(edges), detail=edges)
+    padding = ui.evaluate("""[...document.querySelectorAll('[role=log] .msg__bubble')].map(bubble => {
+        const {paddingLeft, paddingRight} = getComputedStyle(bubble);
+        return [paddingLeft, paddingRight];
+    })""")
+    w.check("the person's text has equal padding on both sides of its bubble",
+            padding and all(left == right for left, right in padding), observed=padding)
+    frame = ui.evaluate("[innerWidth, innerHeight]")
+    column = {}
+    for width, height in ((1280, 800), (900, 800), (575, 790)):
+        (ui.phone if width == 575 else ui.desktop)(width, height)
+        column[width] = ui.evaluate("""(async () => {
+          await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const edges = selector => {
+            const box = document.querySelector(selector)?.getBoundingClientRect();
+            return box?.width ? [box.left, box.right] : null;
+          };
+          return {card: edges('[role=log] .result'), composer: edges('.composer'),
+                  waiting: edges('.working'), stop: edges('.working__end')};
+        })()""", await_promise=True)
+    ui.desktop(*frame)
+    w.check("the composer shares the result card's edges and the waiting line stays inside them",
+            all(all(boxes.values()) and all(abs(a - b) <= 0.5 for a, b in zip(boxes["card"], boxes["composer"]))
+                and max(boxes["waiting"][1], boxes["stop"][1]) <= boxes["card"][1]
+                for boxes in column.values()), observed=column)
     fills = ui.evaluate("""(() => {
   const bubble = document.querySelector('.msg__bubble');
   let under = bubble.parentElement;
@@ -5133,7 +5158,7 @@ SCENARIOS: dict[str, Scenario] = {
     )),
     "handoff": Scenario(scenario_handoff, "An agent asks two colleagues; a live card shows each face, the question, a "
                         "status word with time and the answer at reading size, the status line says who it waits "
-                        "for with Stop, and the transcript keeps two text edges; after the replies the card folds "
+                        "for with Stop, and the person's bubble has equal side padding; after the replies the card folds "
                         "to one line; a hand-off cut short by Stop folds and says who answered.",
     (
         "the pinned map shows each colleague, the work still underway, and the result already sent",
@@ -5142,7 +5167,9 @@ SCENARIOS: dict[str, Scenario] = {
         "the two-colleague map lays out by its pane's width in both themes at every frame",
         "the colleagues disclosure opens exactly the branches the two-colleague map hides",
         "under the running turn a status line says what it is doing, for how long, with Stop",
-        "text in the transcript starts on two left edges",
+        "text outside the person's bubbles starts on at most two left edges",
+        "the person's text has equal padding on both sides of its bubble",
+        "the composer shares the result card's edges and the waiting line stays inside them",
         "the person's turn sits in a bubble that stands apart from the page",
         "a turn scrolled under the tabs fades out instead of being cut by them",
         "the hand-off keeps to the six type roles, the control family and the radii in light and dark",

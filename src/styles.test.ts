@@ -457,11 +457,12 @@ describe("a turn on the page", () => {
     expect(rule(".msg__head")).toMatch(/grid-template-columns: var\(--column-face\) auto auto/);
   });
 
-  it("starts an agent's words on the name's edge, and the person's inside a bubble on the same edge", () => {
+  it("starts an agent's words on the name's edge and gives the person's bubble equal side padding", () => {
     expect(rule(".msg__body")).toMatch(/margin-left: var\(--column-face\)/);
     expect(rule(".msg__bubble")).not.toMatch(/margin-left:/);
+    expect(rule(".msg__bubble")).toMatch(/padding: var\(--space-4\) var\(--space-5\);/);
     expect(rule(".msg__bubble")).toMatch(
-      /padding: var\(--space-4\) var\(--space-5\) var\(--space-4\) var\(--column-face\)/,
+      /max-width: calc\(var\(--measure-turn\) \+ 2 \* var\(--space-5\)\);/,
     );
     expect(rule(".msg__bubble")).toMatch(/background: var\(--wash\)/);
     expect(css).toMatch(/--page: var\(--sunken\);/);

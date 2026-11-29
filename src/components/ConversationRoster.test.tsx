@@ -1,16 +1,16 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { formatCombo, IS_MAC } from "../lib/keybinds";
 import { useStore } from "../lib/store";
-import { anAgent, anApproval } from "../test-fixtures";
+import { anAgent, anApproval, anOutcome } from "../test-fixtures";
 import { ConversationRoster } from "./ConversationRoster";
 
 const TOUCH = "(hover: none) and (pointer: coarse)";
 
-function pointer(coarse: boolean) {
+function pointer(coarse: boolean, reduced = false) {
   vi.stubGlobal("matchMedia", (media: string) => ({
-    matches: coarse && media === TOUCH,
+    matches: media === TOUCH ? coarse : media === "(prefers-reduced-motion: reduce)" && reduced,
     media,
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -29,6 +29,8 @@ beforeEach(() => {
     outcomes: [],
     pending: [],
     stuck: [],
+    trail: {},
+    finishedAt: {},
   });
 });
 
@@ -55,6 +57,41 @@ it("says nothing under an idle agent's name, and names every other state", () =>
   ).toEqual(["Has a question"]);
   expect(screen.getByRole("button", { name: "Dara, Idle" }).textContent).not.toContain("Idle");
   expect(screen.queryByRole("button", { name: /questions? waiting/ })).toBeNull();
+});
+
+it("draws current runtime expressions in the roster with reduced motion", () => {
+  pointer(false, true);
+  useStore.setState({
+    agents: [
+      anAgent("dara", { name: "Dara" }),
+      anAgent("pip", { name: "Pip" }),
+      anAgent("ines", { name: "Ines", lifecycle: "paused" }),
+      anAgent("wren", { name: "Wren" }),
+    ],
+    activity: { dara: { state: "awaitingApproval" }, pip: { state: "thinking" } },
+    pending: [anApproval({ agentId: "dara" })],
+    outcomes: [anOutcome({ agentId: "wren", status: "done" })],
+    finishedAt: { wren: Date.now() },
+  });
+  render(<ConversationRoster onOpen={vi.fn()} foot={null} />);
+  const face = (name: string) => screen.getByRole("button", { name }).querySelector(".avatar");
+  expect(face("Dara, Has a question")?.getAttribute("data-mood")).toBe("blocked");
+  expect(face("Pip, Working")?.getAttribute("data-mood")).toBe("thinking");
+  expect(face("Ines, Paused")?.getAttribute("data-mood")).toBe("paused");
+  expect(face("Wren, Has a result")?.getAttribute("data-mood")).toBe("pleased");
+
+  act(() =>
+    useStore.setState({
+      trail: {
+        pip: [
+          { callId: "call", name: "calculator", arguments: {}, done: null, startedAt: Date.now() },
+        ],
+      },
+      finishedAt: { wren: Date.now() - 10_000 },
+    }),
+  );
+  expect(face("Pip, Working")?.getAttribute("data-mood")).toBe("working");
+  expect(face("Wren, Has a result")?.getAttribute("data-mood")).toBe("idle");
 });
 
 it("marks the keys to be drawn only while the shortcut's modifier is held", () => {

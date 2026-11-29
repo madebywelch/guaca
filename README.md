@@ -7,7 +7,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/guaca-ink.png">
-  <img src="docs/img/guaca.png" alt="Guaca’s sidebar lists seven agents across Home and Studio. In the conversation, a completed hand-off precedes Dara’s timings and landing-page fix. Dara asks whether to review now or wait for Monday’s build. Both answer buttons appear above the composer, which says Tab to answer Dara.">
+  <img src="docs/img/guaca.png" alt="Guaca’s sidebar lists seven agents across Home and Studio. Ines is paused, Marlow is thinking, and Dara has a question marked by an amber badge. A completed hand-off precedes Dara’s timings and landing-page fix. Dara asks whether to review now or wait for Monday’s build, with two answer buttons above the composer.">
 </picture>
 
 Guaca is a group of agents you run yourself. You ask one, and they hand work to

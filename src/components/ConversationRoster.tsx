@@ -26,6 +26,8 @@ export function ConversationRoster({
   const selected = useStore((s) => s.selected);
   const outcomes = useStore((s) => s.outcomes);
   const running = useStore((s) => s.running);
+  const trail = useStore((s) => s.trail);
+  const finishedAt = useStore((s) => s.finishedAt);
   const scroll = useRef<HTMLDivElement>(null);
   const decisions = useStore((s) => s.decisions);
   const { pending, stuck, activity } = useShown();
@@ -115,6 +117,11 @@ export function ConversationRoster({
                       <AgentAvatar
                         avatar={agent.avatar}
                         color={agent.color}
+                        activity={activity[agent.id]}
+                        lifecycle={agent.lifecycle}
+                        work={trail[agent.id]}
+                        escalated={stuck.some((one) => one.agentId === agent.id)}
+                        finishedAt={finishedAt[agent.id]}
                         seed={agent.id}
                         size="sm"
                         title=""
