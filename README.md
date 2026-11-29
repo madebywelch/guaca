@@ -5,7 +5,10 @@
 
 **A quiet group of AI agents on your own machine. It works out of sight and tells you only what matters.**
 
-![Guaca's window: a timeline of the group's agents across the top, with Noor, Wren and Pip finished since you last looked, Dara asking a question and Marlow at work, the box for writing to an agent under it, Dara's question waiting for an answer, and the three finished runs below.](docs/img/guaca.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/guaca-ink.png">
+  <img src="docs/img/guaca.png" alt="Guaca’s sidebar lists seven agents across Home and Studio, with Marlow working and three results ready. Dara’s conversation shows the handoff to Pip, the numbers behind a slow landing page, and one question with two answers above the composer.">
+</picture>
 
 Guaca is a group of agents you run yourself. You ask one, and they hand work to
 each other and settle it between themselves. You don't have to watch. A question
