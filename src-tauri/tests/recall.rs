@@ -356,6 +356,25 @@ const RECALL_NOTHING: &[&str] = &[
     "Why do volcanoes erupt?",
 ];
 
+const PERSONAL_RECALL_NOTHING: &[&str; 16] = &[
+    "What should I have for lunch?",
+    "Which funny movie should we watch?",
+    "How do I patch a puncture in my bike tire?",
+    "Can you make my email sound warmer? 'Thanks for reaching out. I can't make it.'",
+    "What is the median of my numbers: 13, 29, 32, 41, and 56?",
+    "How can I stop my cactus from leaning?",
+    "Which grip should I use for a backhand in tennis?",
+    "What can I do to keep my watercolor paper flat?",
+    "Why does my microwave hum?",
+    "Can we train our puppy to fetch a ball?",
+    "Why do I get static shocks from a doorknob?",
+    "How can I make my guitar strings last longer?",
+    "How should I layer my clothes for a hike in cold weather?",
+    "Can I substitute flaxseed for eggs in banana bread?",
+    "How can I free up space on my phone?",
+    "Can I make a sundial out of cardboard?",
+];
+
 fn recalled(body: &serde_json::Value) -> &str {
     body["messages"][0]["content"]
         .as_str()
@@ -363,6 +382,19 @@ fn recalled(body: &serde_json::Value) -> &str {
         .split_once("## What the operator said before")
         .map(|(_, text)| text.split("\n## ").next().unwrap_or_default())
         .unwrap_or_default()
+}
+
+async fn ask_held_out(h: &Harness, stub: &Stub, question: &str) -> serde_json::Value {
+    let seen = stub.transcript.lock().len();
+    let run = h.runtime.send_from_human(h.id("Ben"), question).unwrap();
+    h.settle(run).await;
+    let transcript = stub.transcript.lock()[seen..]
+        .iter()
+        .find(|body| harness::speaker(body) == "Ben")
+        .cloned()
+        .expect("the scripted model received the question");
+    h.runtime.store().delete_channel_messages(h.id("Ben")).unwrap();
+    transcript
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -383,14 +415,7 @@ async fn the_held_out_score() {
         .map(|(_, q, n)| (*q, Some(*n)))
         .chain(RECALL_NOTHING.iter().map(|q| (*q, None)))
     {
-        let seen = stub.transcript.lock().len();
-        let run = h.runtime.send_from_human(h.id("Ben"), question).unwrap();
-        h.settle(run).await;
-        let transcript = stub.transcript.lock()[seen..]
-            .iter()
-            .find(|body| harness::speaker(body) == "Ben")
-            .cloned()
-            .expect("the scripted model received the question");
+        let transcript = ask_held_out(&h, &stub, question).await;
         let text = recalled(&transcript);
         let passed = match needle {
             Some(needle) => {
@@ -405,13 +430,24 @@ async fn the_held_out_score() {
             }
         };
         println!("held-out: {} {question}", verdict(passed));
-        h.runtime.store().delete_channel_messages(h.id("Ben")).unwrap();
+    }
+    let mut personal_clean = 0;
+    for question in PERSONAL_RECALL_NOTHING {
+        let transcript = ask_held_out(&h, &stub, question).await;
+        let text = recalled(&transcript);
+        let empty = text.is_empty();
+        personal_clean += usize::from(empty);
+        println!("personal negative: {} {question}", verdict(empty));
+        for (said, _, _) in HELD_OUT.iter().filter(|(said, _, _)| text.contains(said)) {
+            println!("  recalled: {said}");
+        }
     }
     println!(
         "held-out: {found} of {}, recall-nothing: {clean} of {}",
         HELD_OUT.len(),
         RECALL_NOTHING.len()
     );
+    println!("personal recall-nothing: {personal_clean} of {}", PERSONAL_RECALL_NOTHING.len());
     assert_eq!(clean, RECALL_NOTHING.len(), "unrelated questions must leave recall empty");
 }
 
