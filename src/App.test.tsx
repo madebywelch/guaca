@@ -165,10 +165,20 @@ function agent(name: string, railOrder = 0): AgentCard {
   };
 }
 
+function place(name: string | RegExp) {
+  fireEvent.click(screen.getByRole("button", { name: "More" }));
+  fireEvent.click(screen.getByRole("menuitem", { name }));
+}
+
+function view(agent: string, name: string) {
+  fireEvent.click(screen.getByRole("button", { name: `Actions for ${agent}` }));
+  fireEvent.click(within(screen.getByRole("menu", { name: agent })).getByRole("button", { name }));
+}
+
 function groupsSheet(): HTMLElement {
   const open = screen.queryByRole("dialog", { name: "Groups and agents" });
   if (open) return open;
-  fireEvent.click(screen.getByRole("button", { name: /^(Groups and agents|Agents)$/ }));
+  place(/^(Groups and agents|Agents)$/);
   return screen.getByRole("dialog", { name: "Groups and agents" });
 }
 
@@ -296,8 +306,20 @@ describe("App", () => {
     });
     expect(asking.hasAttribute("aria-keyshortcuts")).toBe(false);
     expect(first.getAttribute("aria-current")).toBe("page");
-    fireEvent.click(within(roster).getByRole("button", { name: "1 question waiting" }));
+    expect(screen.queryByRole("button", { name: /questions? waiting/ })).toBeNull();
+    expect(
+      within(screen.getByRole("navigation", { name: "Places" }))
+        .getAllByRole("button", { name: /question/ })
+        .map((one) => one.textContent),
+    ).toEqual(["For you1 question"]);
+    fireEvent.click(screen.getByRole("button", { name: "For you, 1 question" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "For you" })).getByRole("button", {
+        name: "Open Questions",
+      }),
+    );
     expect(await screen.findByRole("dialog", { name: "Questions" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "For you" })).toBeNull();
     expect(document.activeElement).toBe(
       screen.getByRole("article", { name: /^Market Researcher asks/ }),
     );
@@ -327,7 +349,7 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "App settings" })).toBeNull();
   });
 
-  it("gives the window no row of its own beside the sidebar, and keeps the date at the sidebar's foot", async () => {
+  it("gives the window no row of its own beside the sidebar, and no date at the sidebar's foot", async () => {
     listAgents.mockResolvedValue([agent("Manager")]);
     const { container } = render(<App />);
     await screen.findByRole("combobox", { name: "Write to Manager" });
@@ -338,7 +360,7 @@ describe("App", () => {
       month: "long",
       day: "numeric",
     });
-    expect(within(foot).getByText(day)).toBeTruthy();
+    expect(within(foot).queryByText(day)).toBeNull();
     expect(within(foot).getByRole("navigation", { name: "Places" })).toBeTruthy();
     expect(screen.queryByText("A kept page can be pinned here, from Artifacts.")).toBeNull();
     expect(roster.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -348,7 +370,7 @@ describe("App", () => {
       within(bar)
         .getAllByRole("button")
         .map((one) => one.getAttribute("aria-label")),
-    ).toEqual(["Search", "Agents", "Make something new", "App settings"]);
+    ).toEqual(["Search", "Make something new", "App settings"]);
     const header = container.querySelector(".pane__header") as HTMLElement;
     expect(within(header).getByRole("heading", { name: "Manager" })).toBeTruthy();
     expect(within(header).getByRole("navigation", { name: "Manager's page" })).toBeTruthy();
@@ -565,7 +587,7 @@ describe("App", () => {
     listAgents.mockResolvedValue([agent("Manager")]);
     render(<App />);
     await screen.findByRole("navigation", { name: "Places" });
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
+    place(name);
     const lower = await screen.findByRole("dialog", { name });
     await waitFor(() => expect(document.activeElement).toBe(lower));
     fireEvent.keyDown(window, { key: "f", ctrlKey: true });
@@ -581,8 +603,8 @@ describe("App", () => {
   it("opens the command menu from the Groups sheet and returns to the sheet on Escape", async () => {
     listAgents.mockResolvedValue([agent("Manager")]);
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "Agents" }));
-    const groups = await screen.findByRole("dialog", { name: "Groups and agents" });
+    await screen.findByRole("navigation", { name: "Places" });
+    const groups = groupsSheet();
     const opener = within(groups).getByRole("button", { name: /command menu/i });
     fireEvent.click(opener);
     const input = await screen.findByRole("textbox", { name: "Command menu" });
@@ -626,9 +648,9 @@ describe("App", () => {
       listAgents.mockResolvedValue([agent("Manager")]);
       render(<App />);
       await screen.findByRole("navigation", { name: "Places" });
-      const opener = screen.getByRole("button", { name: /^Calendar/ });
+      const opener = screen.getByRole("button", { name: "More" });
       opener.focus();
-      fireEvent.click(opener);
+      place("Calendar");
       const calendar = await screen.findByRole("dialog", { name: "Calendar" });
       const add = screen.getByRole("button", { name: "Add" });
       add.focus();
@@ -847,8 +869,8 @@ describe("App", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     expect(document.activeElement).toBe(asked);
     expect(screen.queryByRole("dialog", { name: "Questions" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "1 question waiting" }));
-    expect(await screen.findByRole("dialog", { name: "Questions" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "For you, 1 question" }));
+    expect(await screen.findByRole("dialog", { name: "For you" })).toBeTruthy();
   });
 
   it("leaves focus where the person put it when the map draws the question after they acted", async () => {
@@ -916,13 +938,13 @@ describe("App", () => {
     const reveal = vi.mocked(onRevealRequest).mock.calls.at(-1)![0];
     await waitFor(() => expect(railRow("Chef")).toBeTruthy());
     fireEvent.click(railRow("Chef"));
-    const chef = await screen.findByRole("navigation", { name: "Chef's page" });
-    fireEvent.click(within(chef).getByRole("button", { name: "Memory" }));
+    await screen.findByRole("navigation", { name: "Chef's page" });
+    view("Chef", "Memory");
 
     await act(async () => reveal({ kind: "agent", id: "id-Manager" }));
 
     const page = await screen.findByRole("navigation", { name: "Manager's page" });
-    expect(within(page).getByRole("button", { current: "page" }).textContent).toBe("Conversation");
+    expect(page.querySelector('[aria-current="page"]')?.textContent).toBe("Conversation");
     expect(screen.getByRole("log", { name: "Conversation with Manager" })).toBeTruthy();
   });
 
@@ -957,7 +979,7 @@ describe("App", () => {
 
     function currentTab(name: string) {
       const page = screen.getByRole("navigation", { name: `${name}'s page` });
-      return within(page).getByRole("button", { current: "page" }).textContent;
+      return page.querySelector('[aria-current="page"]')?.textContent;
     }
 
     it("keeps duplicate same-target reveals in one task on Conversation", async () => {
@@ -1003,12 +1025,11 @@ describe("App", () => {
     it("keeps the conversation and tab open when a new question arrives elsewhere", async () => {
       await workingWindow();
       fireEvent.click(railRow("Chef"));
-      const page = screen.getByRole("navigation", { name: "Chef's page" });
-      fireEvent.click(within(page).getByRole("button", { name: "Memory" }));
+      view("Chef", "Memory");
       act(() => useStore.setState({ pending: [anApproval({ agentId: "id-Manager" })] }));
       expect(currentTab("Chef")).toBe("Memory");
       expect(screen.queryByRole("dialog", { name: "Questions" })).toBeNull();
-      expect(screen.getByRole("button", { name: "1 question waiting" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "For you, 1 question" })).toBeTruthy();
     });
 
     it("keeps Now a tab the person chooses, and opens the conversation again after another agent", async () => {
@@ -1428,14 +1449,8 @@ describe("App", () => {
     render(<App />);
     await waitFor(() => expect(railRow("Manager")).toBeTruthy());
     fireEvent.click(railRow("Manager"));
-    fireEvent.click(
-      within(await screen.findByRole("navigation", { name: "Manager's page" })).getByRole(
-        "button",
-        {
-          name: "Routines",
-        },
-      ),
-    );
+    await screen.findByRole("navigation", { name: "Manager's page" });
+    view("Manager", "Routines");
 
     expect(await screen.findByText("Boss commitment nudge")).toBeTruthy();
     expect(screen.getByText(/Weekdays at 9:28/)).toBeTruthy();
@@ -1445,11 +1460,9 @@ describe("App", () => {
   it("still offers workspace controls when startup fails", async () => {
     listAgents.mockRejectedValue({ kind: "storage", message: "disk on fire" });
     render(<App />);
-    expect(
-      within(screen.getByRole("navigation", { name: "Window" })).getByRole("button", {
-        name: "Agents",
-      }),
-    ).toBeTruthy();
+    const window = screen.getByRole("navigation", { name: "Window" });
+    for (const name of ["Search", "Make something new", "App settings"])
+      expect(within(window).getByRole("button", { name })).toBeTruthy();
     expect(await screen.findByText(/disk on fire/i)).toBeTruthy();
   });
 });
@@ -1610,15 +1623,15 @@ describe("where an agent's page lands", () => {
     await waitFor(() => expect(railRow("Manager")).toBeTruthy());
     fireEvent.click(railRow("Manager"));
     const page = await screen.findByRole("navigation", { name: "Manager's page" });
-    expect(within(page).getByRole("button", { current: "page" }).textContent).toBe("Conversation");
+    expect(page.querySelector('[aria-current="page"]')?.textContent).toBe("Conversation");
 
     act(() => useStore.getState().openRoutine("r1"));
 
-    expect(within(page).getByRole("button", { current: "page", name: "Routines" })).toBeTruthy();
+    expect(page.querySelector('[aria-current="page"]')?.textContent).toBe("Routines");
     expect(await screen.findByRole("switch")).toBeTruthy();
     expect(useStore.getState().openingRoutine).toBeNull();
-    fireEvent.click(within(page).getByRole("button", { name: "Memory" }));
-    fireEvent.click(within(page).getByRole("button", { name: "Routines" }));
+    view("Manager", "Memory");
+    view("Manager", "Routines");
     expect(useStore.getState().openingRoutine).toBeNull();
   });
 
@@ -1773,7 +1786,6 @@ describe("the command menu's shortcut", () => {
     const waiting = () => {
       expect(within(places).getByRole("button", { name: "For you, 1 question" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Manager, Has a question" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "1 question waiting" })).toBeTruthy();
     };
     waiting();
 
@@ -1782,9 +1794,6 @@ describe("the command menu's shortcut", () => {
     expect(within(places).getByRole("button", { name: "For you" }).textContent).toBe("For you");
     expect(screen.queryByRole("button", { name: "Manager, Has a question" })).toBeNull();
     expect(screen.getByRole("button", { name: "Manager, Working" })).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "0 questions waiting" }).hasAttribute("disabled"),
-    ).toBe(true);
 
     fireEvent.click(await screen.findByRole("button", { name: /^Undo/ }));
     waiting();

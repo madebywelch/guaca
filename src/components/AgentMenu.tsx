@@ -1,9 +1,19 @@
 import type { CSSProperties, FocusEvent } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useDismiss } from "../lib/dismiss";
+import { api } from "../lib/ipc";
 import { ownModel } from "../lib/providers";
-import type { AgentCard, Group, Provider } from "../lib/types";
+import { useStore } from "../lib/store";
+import type { AgentCard, AgentId, Group, Provider } from "../lib/types";
+import type { AgentSection } from "./AgentPanel";
 import { Icon } from "./Icon";
+
+export const MENU_VIEWS: { view: AgentSection; label: string }[] = [
+  { view: "memory", label: "Memory" },
+  { view: "notebook", label: "Notebook" },
+  { view: "routines", label: "Routines" },
+  { view: "profile", label: "Profile" },
+];
 
 export interface MenuTarget {
   agent: AgentCard;
@@ -15,6 +25,8 @@ interface Props {
   target: MenuTarget;
   groups: Group[];
   provider: Provider | undefined;
+  runs?: string;
+  onView?: (view: AgentSection) => void;
   onClose: () => void;
   onEditProfile: (agent: AgentCard) => void;
   onTogglePin: (agent: AgentCard) => void;
@@ -31,6 +43,8 @@ export function AgentMenu({
   target,
   groups,
   provider,
+  runs,
+  onView,
   onClose,
   onEditProfile,
   onTogglePin,
@@ -41,7 +55,7 @@ export function AgentMenu({
   onMoveToGroup,
 }: Props) {
   const { agent } = target;
-  const model = ownModel(agent, provider);
+  const model = runs ?? ownModel(agent, provider);
   const elsewhere = groups.filter((group) => group.id !== agent.groupId);
   const ref = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState({ x: target.x, y: target.y, origin: "top left" });
@@ -58,7 +72,7 @@ export function AgentMenu({
       y,
       origin: `${y < target.y ? "bottom" : "top"} ${x < target.x ? "right" : "left"}`,
     });
-  }, [target.x, target.y]);
+  }, [target.x, target.y, model]);
 
   useDismiss(onClose);
 
@@ -108,6 +122,7 @@ export function AgentMenu({
           {agent.name}
           {model && <span className="menu__model">{model}</span>}
         </p>
+        {onView && <Views agentId={agent.id} onView={onView} onClose={onClose} />}
         {item(agent.lifecycle === "paused" ? "Resume" : "Pause", () => onTogglePause(agent))}
         {item("Edit profile", () => onEditProfile(agent))}
         {item(agent.pinned ? "Unpin" : "Pin to top", () => onTogglePin(agent))}
@@ -210,4 +225,63 @@ function MoveToGroup({ groups, onPick }: { groups: Group[]; onPick: (group: Grou
       )}
     </div>
   );
+}
+
+function Views({
+  agentId,
+  onView,
+  onClose,
+}: {
+  agentId: AgentId;
+  onView: (view: AgentSection) => void;
+  onClose: () => void;
+}) {
+  const counts = useCounts(agentId);
+  return (
+    <>
+      {MENU_VIEWS.map(({ view, label }) => (
+        <button
+          key={view}
+          type="button"
+          className="menu__item menu__item--keyed"
+          onClick={() => {
+            onView(view);
+            onClose();
+          }}
+        >
+          {label}
+          {counts[view] ? (
+            <span className="menu__count" aria-hidden="true">
+              {counts[view]}
+            </span>
+          ) : null}
+        </button>
+      ))}
+      <hr className="menu__rule" />
+    </>
+  );
+}
+
+function useCounts(agentId: AgentId): Partial<Record<AgentSection, number>> {
+  const routines = useStore((s) => s.routineVersion[agentId]);
+  const notebook = useStore((s) => s.notebookVersion[agentId]);
+  const [counts, setCounts] = useState<Partial<Record<AgentSection, number>>>({});
+  useEffect(() => {
+    let current = true;
+    setCounts({});
+    void Promise.allSettled([
+      Promise.resolve().then(() => api.agentRoutines(agentId)),
+      Promise.resolve().then(() => api.agentNotebook(agentId)),
+    ]).then(([listed, pages]) => {
+      if (!current) return;
+      setCounts({
+        routines: listed.status === "fulfilled" ? listed.value?.length : undefined,
+        notebook: pages.status === "fulfilled" ? pages.value?.length : undefined,
+      });
+    });
+    return () => {
+      current = false;
+    };
+  }, [agentId, routines, notebook]);
+  return counts;
 }

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { formatCombo } from "../lib/keybinds";
 import { useStore } from "../lib/store";
 import type {
   AgentCard,
@@ -113,6 +114,11 @@ const pin = (over: Partial<Widget> = {}): Widget => ({
   ...over,
 });
 
+function more(item: string | RegExp) {
+  fireEvent.click(screen.getByRole("button", { name: "More" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+}
+
 const reads = [{ name: "prs", data: [1, 2, 3], text: "[1,2,3]", error: null }];
 
 describe("StatusBar", () => {
@@ -125,17 +131,50 @@ describe("StatusBar", () => {
     onMessage.mockResolvedValue();
   });
 
-  it("opens Artifacts, Calendar and For you from the bar's places", () => {
+  it("draws For you and one menu, and the menu opens every other place", () => {
     seed([]);
     useStore.setState({ pending: [], stuck: [], decisions: [] });
-    render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
+    const onGroups = vi.fn();
+    render(<StatusBar onOpen={onOpen} onMessage={onMessage} onGroups={onGroups} />);
     const places = screen.getByRole("navigation", { name: "Places" });
-    fireEvent.click(within(places).getByRole("button", { name: "Calendar" }));
-    expect(onOpen).toHaveBeenLastCalledWith({ kind: "calendar" });
+    expect(
+      within(places)
+        .getAllByRole("button")
+        .map((one) => one.getAttribute("aria-label")),
+    ).toEqual(["For you", "More"]);
+    expect(screen.getAllByRole("button").map((one) => one.getAttribute("aria-label"))).toEqual([
+      "For you",
+      "More",
+    ]);
     fireEvent.click(within(places).getByRole("button", { name: "For you" }));
     expect(onOpen).toHaveBeenLastCalledWith({ kind: "forYou" });
-    fireEvent.click(within(places).getByRole("button", { name: "Artifacts" }));
+    fireEvent.click(within(places).getByRole("button", { name: "More" }));
+    expect(
+      within(screen.getByRole("menu", { name: "More" }))
+        .getAllByRole("menuitem")
+        .map((one) => one.textContent),
+    ).toEqual([
+      "Artifacts",
+      "Calendar",
+      "Agents",
+      "Add a quick action",
+      "This Mac",
+      `Keyboard shortcuts${formatCombo({ key: "/", mod: true })}`,
+    ]);
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Keyboard shortcuts" })
+        .getAttribute("aria-keyshortcuts"),
+    ).toBe("Meta+/ Control+/");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Calendar" }));
+    expect(onOpen).toHaveBeenLastCalledWith({ kind: "calendar" });
+    expect(screen.queryByRole("menu", { name: "More" })).toBeNull();
+    more("Artifacts");
     expect(useStore.getState().artifactsOpen).toEqual({ id: null });
+    more("Agents");
+    expect(onGroups).toHaveBeenCalledOnce();
+    more("Keyboard shortcuts");
+    expect(onOpen).toHaveBeenLastCalledWith({ kind: "settings", section: "shortcuts" });
   });
 
   it("counts what waits in For you as questions", () => {
@@ -159,7 +198,7 @@ describe("StatusBar", () => {
     seed([]);
     useStore.setState({ agents: [anAgent("scout", { name: "Scout" })] });
     render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
-    fireEvent.click(screen.getByRole("button", { name: "Add a quick action" }));
+    more("Add a quick action");
     const kind = await screen.findByRole("combobox", { name: "When pressed" });
     expect(
       within(kind)
@@ -209,7 +248,7 @@ describe("StatusBar", () => {
     expect((screen.getByRole("button", { name: "Calendar" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    more("Edit quick actions");
     expect(screen.getByRole("button", { name: "Remove Morning brief" })).toBeTruthy();
     await act(async () => reject(new Error("Send failed")));
     expect(screen.getByRole("alert").textContent).toContain("Send failed");
@@ -224,11 +263,12 @@ describe("StatusBar", () => {
     expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
   });
 
-  it("names which host it is, and flags an app older than it", () => {
+  it("names which host it is in the menu, and flags an app older than it in the foot", () => {
     seed([]);
     const { rerender } = render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
-    const label = screen.getByRole("button", { name: "This Mac" });
-    expect(label.hasAttribute("data-drift")).toBe(false);
+    expect(screen.queryByRole("button", { name: /^This Mac/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    const label = screen.getByRole("menuitem", { name: "This Mac" });
     expect(label.textContent).not.toContain("0.1.0");
     expect(label.title).toBe("This Mac runs Guaca 0.1.0, the same build as this app.");
     fireEvent.click(label);
@@ -244,9 +284,9 @@ describe("StatusBar", () => {
     seed([]);
     host.build = "a".repeat(40);
     const { rerender } = render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
-    const same = screen.getByRole("button", { name: /^This Mac/ });
-    expect(same.textContent).toBe("This Mac");
-    expect(same.hasAttribute("data-drift")).toBe(false);
+    expect(screen.queryByRole("button", { name: /^This Mac/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.getByRole("menuitem", { name: /^This Mac/ }).textContent).toBe("This Mac");
     host.build = "c15bd9a".padEnd(40, "0");
     rerender(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
     const other = screen.getByRole("button", { name: /^This Mac/ });
@@ -261,7 +301,8 @@ describe("StatusBar", () => {
     seed([]);
     render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
     expect(screen.queryByText(/A kept page can be pinned here/)).toBeNull();
-    expect(screen.getByRole("button", { name: "Add a quick action" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.getByRole("menuitem", { name: "Add a quick action" })).toBeTruthy();
   });
 
   it("stops naming them once one of the operator's own is there", () => {
@@ -276,7 +317,7 @@ describe("StatusBar", () => {
     addQuickAction.mockResolvedValue({ ...before, quickActions: [calendar, brief] });
     removeQuickAction.mockResolvedValue({ ...before, quickActions: [] });
     render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    more("Edit quick actions");
     fireEvent.change(screen.getByLabelText("Label"), { target: { value: "Brief" } });
     fireEvent.change(screen.getByLabelText("To"), { target: { value: "a2" } });
     fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Brief me." } });
@@ -299,8 +340,9 @@ describe("StatusBar", () => {
     render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
     fireEvent.click(screen.getByRole("button", { name: "Morning brief" }));
     expect((await screen.findByRole("alert")).textContent).toBe("the host is down");
-    useStore.setState({ settings: { quickActions: [] } as unknown as Settings });
-    expect(await screen.findByRole("button", { name: "Add a quick action" })).toBeTruthy();
+    act(() => useStore.setState({ settings: { quickActions: [] } as unknown as Settings }));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(await screen.findByRole("menuitem", { name: "Add a quick action" })).toBeTruthy();
   });
 });
 
@@ -467,8 +509,7 @@ describe("a pinned page", () => {
     artifactCondensed.mockResolvedValue({ artifact: page(), page: "<b>3</b>" });
     unpinArtifact.mockResolvedValue({ ...before, widgets: [] });
     render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
-    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    more("Edit quick actions");
     fireEvent.click(await screen.findByRole("button", { name: "Unpin Open PRs" }));
     await waitFor(() => expect(unpinArtifact).toHaveBeenCalledWith("art-1"));
     await waitFor(() => expect(screen.queryByRole("toolbar", { name: "Pinned pages" })).toBeNull());

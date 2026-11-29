@@ -1,8 +1,8 @@
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentAvatar } from "../avatars/AgentAvatar";
 import { dueQuestions } from "../lib/frame";
 import { useShown } from "../lib/held";
-import { formatCombo } from "../lib/keybinds";
+import { formatCombo, IS_MAC } from "../lib/keybinds";
 import { newestByAgent } from "../lib/outcomes";
 import { numbered } from "../lib/rail";
 import { useStore } from "../lib/store";
@@ -13,14 +13,13 @@ import { SeasonGreeting, SeasonScene } from "./Seasonal";
 
 export function ConversationRoster({
   onOpen,
-  onQuestions,
   foot,
 }: {
   onOpen: (agentId: AgentId) => void;
-  onQuestions: () => void;
   foot: ReactNode;
 }) {
   const now = useNow(30_000);
+  const holding = useModifierHeld();
   const touch = useTouchScreen();
   const agents = useStore((s) => s.agents);
   const groups = useStore((s) => s.groups);
@@ -31,7 +30,6 @@ export function ConversationRoster({
   const decisions = useStore((s) => s.decisions);
   const { pending, stuck, activity } = useShown();
   const filed = dueQuestions(decisions, now);
-  const count = pending.length + stuck.length + filed.length;
   const asking = new Set([...pending, ...stuck, ...filed].map((one) => one.agentId));
   const working = new Set(running.map((one) => one.agentId));
   const newest = newestByAgent(outcomes);
@@ -74,15 +72,11 @@ export function ConversationRoster({
 
   return (
     <div className="roster">
-      <nav className="roster__nav" aria-label="Agent conversations">
-        <button
-          type="button"
-          className="roster__questions"
-          disabled={count === 0}
-          onClick={onQuestions}
-        >
-          {count === 1 ? "1 question waiting" : `${count} questions waiting`}
-        </button>
+      <nav
+        className="roster__nav"
+        aria-label="Agent conversations"
+        data-keys={holding ? "" : undefined}
+      >
         <select
           className="roster__compact"
           aria-label="Switch agent"
@@ -129,7 +123,7 @@ export function ConversationRoster({
                         <span className="roster__name" title={agent.name}>
                           {agent.name}
                         </span>
-                        <span className="roster__status">{status}</span>
+                        {status !== "Idle" && <span className="roster__status">{status}</span>}
                       </span>
                       {key && <kbd>{key}</kbd>}
                     </button>
@@ -143,20 +137,32 @@ export function ConversationRoster({
       </nav>
       <footer className="roster__foot">
         {foot}
-        <p className="roster__day">
-          <span className="roster__day-long">
-            {new Date(now).toLocaleDateString([], {
-              weekday: "long",
-              month: "long",
-              day: "numeric",
-            })}
-          </span>
-          <span className="roster__day-short">
-            {new Date(now).toLocaleDateString([], { month: "short", day: "numeric" })}
-          </span>
-        </p>
         <SeasonGreeting />
       </footer>
     </div>
   );
+}
+
+function useModifierHeld(): boolean {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    const modifier = IS_MAC ? "Meta" : "Control";
+    const read = (event: KeyboardEvent) =>
+      setHeld(event.type === "keydown" && event.key === modifier);
+    const release = () => setHeld(false);
+    const point = (event: PointerEvent) => {
+      if (!(IS_MAC ? event.metaKey : event.ctrlKey)) setHeld(false);
+    };
+    window.addEventListener("keydown", read);
+    window.addEventListener("keyup", read);
+    window.addEventListener("blur", release);
+    window.addEventListener("pointermove", point);
+    return () => {
+      window.removeEventListener("keydown", read);
+      window.removeEventListener("keyup", read);
+      window.removeEventListener("blur", release);
+      window.removeEventListener("pointermove", point);
+    };
+  }, []);
+  return held;
 }

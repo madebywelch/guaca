@@ -591,19 +591,13 @@ describe("the composer's mention layer", () => {
 });
 
 describe("the agent's tabs", () => {
-  it("gives the caption's room up before any tab's label", () => {
-    const at = (selector: string) =>
-      Object.fromEntries(
-        declarations()
-          .filter((d) => d.selector === selector)
-          .map((d) => [d.property, d.value]),
-      );
-    const tabs = at(".agent-tabs__list");
-    const caption = at(".pane__header .pane__meta");
+  it("keeps every tab's label at its width", () => {
+    const tabs = Object.fromEntries(
+      declarations()
+        .filter((d) => d.selector === ".agent-tabs__list")
+        .map((d) => [d.property, d.value]),
+    );
     expect(tabs.flex, "the tabs keep their width").toBe("none");
-    expect(caption.flex?.split(" ")[1], "the caption shrinks").not.toBe("0");
-    expect(caption["min-width"], "the caption can shrink below its text").toBe("0");
-    expect(caption["text-overflow"]).toBe("ellipsis");
   });
 });
 
@@ -1150,13 +1144,7 @@ describe("the waiting count", () => {
     expect(filled).toBeGreaterThan(rows / 2);
   });
 
-  it.each([
-    ".orb__waiting",
-    ".roster__questions",
-    ".statusbar__count",
-    ".for-you h2 span",
-    ".menubar__decisions",
-  ])(
+  it.each([".orb__waiting", ".statusbar__count", ".for-you h2 span", ".menubar__decisions"])(
     "draws %s in amber, which means needs you, and never in red, which means failed",
     (selector) => {
       const own = declarations().filter((d) => d.selector === selector);
@@ -1209,13 +1197,6 @@ describe("the waiting count", () => {
       }
     }
     expect(short).toEqual([]);
-  });
-
-  it("keeps the counts beside it that wait on nobody out of amber", () => {
-    const counts = declarations().filter(
-      (d) => d.selector === ".roster__questions:disabled" && d.property === "color",
-    );
-    expect(counts.map((d) => d.value)).toEqual(["var(--muted)"]);
   });
 
   it("edges a stuck agent's card in amber, since it waits on a person rather than failing", () => {
