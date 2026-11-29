@@ -3,13 +3,11 @@ import { diagnostic } from "./diagnostic";
 import constants from "./mirrors/constants.json";
 import { compatibility, parseHealth } from "./releases";
 import type { NotificationAccess, UiEvent } from "./types";
+import { randomUuid } from "./uuid";
 
 export const desktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-export const PAGE_ID: string =
-  typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : Math.random().toString(36).slice(2);
+export const PAGE_ID = randomUuid();
 
 const CLIENT = { version: VERSION, build: COMMIT, desktop, id: PAGE_ID };
 

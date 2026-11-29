@@ -4637,6 +4637,42 @@ def scenario_interfaces(w: World) -> None:
     no_unscripted(w)
 
 
+def scenario_plain_http(w: World) -> None:
+    follow_up = "What is two and two?"
+    hostname = "guaca.test"
+
+    def script(c: Call) -> Reply | None:
+        if c.last_user == "ping":
+            return say("pong")
+        if c.last_user.endswith("Say hello."):
+            return say(HELLO)
+        if c.last_user.endswith(follow_up):
+            return say("Four.")
+        return None
+
+    w.model.script = script
+    w.start(browser=False)
+    try:
+        ui = w.open_browser(hostname=hostname)
+        context = ui.evaluate(
+            "({host: location.hostname, protocol: location.protocol, secure: isSecureContext,"
+            " nativeUuid: typeof crypto.randomUUID})")
+        w.check("the page runs over plain HTTP at a non-loopback address",
+                context == {"host": hostname, "protocol": "http:", "secure": False, "nativeUuid": "undefined"},
+                observed=context)
+        first_run(w)
+        w.check("the first task opens a conversation and answers", HELLO in conversation(w), shot=True)
+        write(w, AGENT, follow_up)
+        w.wait("the follow-up gets an answer", lambda: "Four." in conversation(w))
+        settled(w, 2)
+        w.check("the conversation shows the follow-up and its answer",
+                all(text in conversation(w) for text in (follow_up, "Four.")), shot=True)
+        no_unscripted(w)
+    finally:
+        errors = w.page_errors + w.console_errors
+        w.check("the page has no uncaught or console errors", not errors, observed=errors, shot=bool(errors))
+
+
 SCENARIOS: dict[str, Scenario] = {
     "interfaces": Scenario(scenario_interfaces, "Connect a private Slack app from Settings, pair it by code and disconnect; "
                            "a token Slack refuses leaves the pane off and is never saved.",
@@ -5164,5 +5200,14 @@ SCENARIOS: dict[str, Scenario] = {
         "both answers finish their original runs",
         "after both runs settle, reload returns to the last conversation and its draft",
         "every model call was one the scenario scripted",
+    )),
+    "plain-http": Scenario(scenario_plain_http, "Start a first task and send a follow-up on a host over plain HTTP; "
+                           "any uncaught or console error fails the run.",
+    (
+        "the page runs over plain HTTP at a non-loopback address",
+        "the first task opens a conversation and answers",
+        "the conversation shows the follow-up and its answer",
+        "every model call was one the scenario scripted",
+        "the page has no uncaught or console errors",
     )),
 }

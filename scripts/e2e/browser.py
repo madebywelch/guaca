@@ -211,7 +211,7 @@ class Browser:
         self.session = self.send(
             "Target.attachToTarget", {"targetId": target, "flatten": True}, session=False, timeout=within
         )["sessionId"]
-        for domain in ("Page", "Runtime", "Network", "DOM", "Accessibility"):
+        for domain in ("Page", "Runtime", "Network", "DOM", "Accessibility", "Log"):
             self.send(f"{domain}.enable")
         self.send("Emulation.setDeviceMetricsOverride",
                   {"width": WINDOW[0], "height": WINDOW[1], "deviceScaleFactor": 1, "mobile": False})
