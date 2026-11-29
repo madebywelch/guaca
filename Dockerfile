@@ -64,6 +64,7 @@ COPY --from=daemon /app/src-tauri/target/release/guacad /usr/local/bin/guacad
 COPY --from=daemon /app/src-tauri/target/release/guaca-updater /usr/local/bin/guaca-updater
 COPY --from=daemon /app/src-tauri/recall-model /usr/share/guaca/recall-model
 COPY LICENSE /usr/share/doc/guaca/copyright
+COPY NOTICE-third-party /usr/share/doc/guaca/NOTICE-third-party
 COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=web /app/dist /usr/share/guaca/web
 
