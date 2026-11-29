@@ -91,6 +91,12 @@
       "path": ".claude/skills/verify/SKILL.md",
       "words": "Yes, grant that file",
       "date": "2026-11-17"
+    },
+    {
+      "kind": "document",
+      "path": "NOTICE-third-party",
+      "words": "ah, yes. that’s fine.",
+      "date": "2026-11-29"
     }
   ]
 }
