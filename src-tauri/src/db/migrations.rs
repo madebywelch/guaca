@@ -2439,6 +2439,47 @@ mod tests {
     }
 
     #[test]
+    fn recall_vector_migration_writes_constant_rows() {
+        let measured = |cards: i64| {
+            let conn = memory();
+            for (version, sql) in MIGRATIONS.iter().take_while(|(version, _)| *version <= 83) {
+                conn.execute_batch(sql).unwrap();
+                conn.pragma_update(None, "user_version", *version).unwrap();
+            }
+            conn.execute(
+                "WITH RECURSIVE ids(id) AS (
+                     SELECT 1 UNION ALL SELECT id + 1 FROM ids WHERE id < ?1
+                 )
+                 INSERT INTO recall_cards (id, run_id, agent_id, group_id, message_id,
+                                           said, headline, said_at)
+                 SELECT id, 'run-' || id, 'agent', ?2, 'message-' || id, 'The plumber is named Ivo.',
+                        'Noted.', id FROM ids",
+                rusqlite::params![cards, DEFAULT_GROUP_ID],
+            )
+            .unwrap();
+
+            super::super::recall::register_vectors(&conn).unwrap();
+            let sql = MIGRATIONS.iter().find(|(version, _)| *version == 84).unwrap().1;
+            let before = conn.total_changes();
+            conn.execute_batch(sql).unwrap();
+            let writes = conn.total_changes() - before;
+            let (cursor, queued): (i64, i64) = conn
+                .query_row(
+                    "SELECT (SELECT before_id FROM recall_vector_backfill),
+                            (SELECT count(*) FROM recall_vector_jobs)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((cursor, queued), (cards, 0));
+            writes
+        };
+        let (few, many) = (measured(512), measured(100_000));
+        println!("migration 84 rows written: {few} over 512 cards, {many} over 100,000 cards");
+        assert_eq!(few, many);
+    }
+
+    #[test]
     fn recall_cards_are_backfilled_from_a_workspace_with_history_as_live_filing_would_file_them() {
         const RUNS: usize = 20_000;
         let mut conn = memory();
