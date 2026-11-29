@@ -15,6 +15,14 @@ const takeAgentBrowser = vi.fn<(id: string) => Promise<unknown>>();
 const setAgentBrowserConsent = vi.fn<(id: string, consent: string) => Promise<unknown>>();
 const localBrowser = vi.fn<() => Promise<string>>();
 const browserDownloadFailed = vi.fn<() => Promise<boolean>>();
+const platform = vi.hoisted(() => ({ desktop: true }));
+
+vi.mock("../lib/transport", async (original) => ({
+  ...(await original<typeof import("../lib/transport")>()),
+  get desktop() {
+    return platform.desktop;
+  },
+}));
 
 vi.mock("../lib/host", async (original) => ({
   ...(await original<typeof import("../lib/host")>()),
@@ -522,6 +530,27 @@ describe("BrowserScreen", () => {
 
     const frame = await screen.findByTitle("Cook's browser");
     expect(frame.getAttribute("allow")).toContain("clipboard-write");
+  });
+
+  it("offers typing and HTTPS in the live browser when clipboard sharing is unavailable", async () => {
+    platform.desktop = false;
+    vi.stubGlobal("isSecureContext", false);
+    try {
+      agentBrowser.mockResolvedValue(HAS_ONE);
+      render(<BrowserScreen agent={card("a", "Cook")} />);
+
+      const frame = await screen.findByTitle("Cook's browser");
+      expect(frame.getAttribute("allow")).toBe("autoplay");
+      fireEvent.click(screen.getByRole("button", { name: /take over/i }));
+      expect(
+        screen.getByText(
+          "To paste into this browser, open Guaca over HTTPS. You can still type here.",
+        ),
+      ).toBeTruthy();
+    } finally {
+      platform.desktop = true;
+      vi.unstubAllGlobals();
+    }
   });
 
   it("offers the consent switch while the browser is working, not only when it is closed", async () => {
