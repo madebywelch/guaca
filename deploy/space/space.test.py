@@ -494,6 +494,12 @@ def against_fly(run: Run) -> None:
     check("status names the kept volume as left by a failed update", "left by a failed update" in status.stdout,
           status.stdout)
 
+    wrong_build = run("update", "test-space", GOOD, GUACA_SPACE_EXPECT_BUILD="11111110")
+    out = wrong_build.stdout + wrong_build.stderr
+    now = next(iter(app["machines"].values()))
+    check("a healthy digest with the wrong build is undone", wrong_build.returncode != 0
+          and "previous version is back" in out and now["config"]["image"] == NEWER, out)
+
     no = run("destroy", "test-space")
     check("destroy without --confirm deletes nothing and says how", no.returncode != 0
           and "--confirm test-space" in no.stderr and "test-space" in fly.apps, no.stderr)

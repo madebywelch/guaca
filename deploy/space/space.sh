@@ -53,6 +53,9 @@ Settings, read from the environment:
                      https://<name>.fly.dev.
   GUACA_SPACE_WAIT   seconds a new image has to answer its health check
                      before it counts as failed. Default 90.
+  GUACA_SPACE_EXPECT_BUILD
+                     build commit or prefix to require in /health when
+                     updating to an explicit image digest.
   GUACA_MAIN_FEED    the signed feed of main. Default the main-feed branch.
   GUACA_RELEASES     where signed releases are downloaded from. Default
                      https://github.com/madebywelch/guaca/releases.
@@ -161,6 +164,11 @@ if [ "$COMMAND" = destroy ] && [ "$CONFIRM" != "$NAME" ]; then
 fi
 
 printf '%s' "$HEALTHY_WITHIN" | grep -Eq '^[0-9]+$' || fail "GUACA_SPACE_WAIT is '$HEALTHY_WITHIN'. Set it to a number of seconds, or leave it out for 90."
+EXPECTED_BUILD="${GUACA_SPACE_EXPECT_BUILD:-}"
+if [ -n "$EXPECTED_BUILD" ]; then
+  [ "$COMMAND" = update ] && [ -n "$IMAGE" ] || fail "GUACA_SPACE_EXPECT_BUILD needs an update with an explicit image digest."
+  printf '%s' "$EXPECTED_BUILD" | grep -Eq '^[0-9a-f]{7,40}$' || fail "GUACA_SPACE_EXPECT_BUILD must be a commit or a prefix of at least seven hex digits."
+fi
 
 APP="$NAME"
 NETWORK="$NAME-net"
@@ -209,20 +217,20 @@ dry() {
 STATUS=""
 BODY=""
 call() {
-  local method="$1" path="$2" body="${3:-}" url
+  local method="$1" path="$2" body="${3:-}" url answer
   case "$path" in
     http*) url="$path" ;;
     *) url="$API$path" ;;
   esac
-  local out="$SCRATCH/body"
-  local args=(-sS -o "$out" -w '%{http_code}' -X "$method" -H "Accept: application/json" --max-time 120)
+  local args=(-sS -w $'\n%{http_code}' -X "$method" -H "Accept: application/json" --max-time 120)
   if [ -n "$body" ]; then
     args+=(-H "Content-Type: application/json" --data-binary @-)
   fi
-  if ! STATUS="$(printf '%s' "$body" | curl "${args[@]}" -H @<(printf '%s\n' "$AUTH") "$url" 2>"$SCRATCH/curl")"; then
+  if ! answer="$(printf '%s' "$body" | curl "${args[@]}" -H @<(printf '%s\n' "$AUTH") "$url" 2>"$SCRATCH/curl")"; then
     fail "Could not reach Fly at $url: $(sed 's/^curl: ([0-9]*) //' "$SCRATCH/curl" | head -1). Check this machine's connection, then run this again."
   fi
-  BODY="$(cat "$out" 2>/dev/null || true)"
+  STATUS="${answer##*$'\n'}"
+  BODY="${answer%$'\n'*}"
 }
 
 flyerror() {
@@ -363,7 +371,7 @@ healthy() {
   local deadline=$((SECONDS + HEALTHY_WITHIN)) answer
   while [ "$SECONDS" -lt "$deadline" ]; do
     if answer="$(curl -fsS --max-time 5 "$ORIGIN/health" 2>/dev/null)" && [ "$(printf '%s' "$answer" | jq -r '.status // empty' 2>/dev/null)" = ok ]; then
-      if [ -z "${1:-}" ] || printf '%s' "$answer" | jq -e --arg want "$1" '(.build // "") as $b | ($b != "" and ($want | startswith($b[0:7])))' >/dev/null 2>&1; then
+      if [ -z "${1:-}" ] || printf '%s' "$answer" | jq -e --arg want "$1" '(.build // "") | startswith($want)' >/dev/null 2>&1; then
         HEALTH="$answer"
         return 0
       fi
@@ -749,7 +757,7 @@ cmd_update() {
   esac
   launch "$MACHINE"
   say "Replaced the image with $TARGET_NAME; waiting for it to answer."
-  if started "$MACHINE" && healthy "$TARGET_COMMIT"; then
+  if started "$MACHINE" && healthy "${EXPECTED_BUILD:-${TARGET_COMMIT:0:7}}"; then
     say "$NAME now runs $TARGET_NAME and answers its health check. The snapshot $snapshot is what a restore would go back to."
     return
   fi
