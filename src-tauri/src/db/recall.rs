@@ -47,7 +47,7 @@ const MEANING: &str = "WITH nearest AS MATERIALIZED (
        AND distance <= ?4 AND agent_id IN (SELECT id FROM agents WHERE lifecycle <> 'terminated')
      ORDER BY distance
 )
-SELECT c.run_id, c.agent_id, c.message_id, c.said, c.headline, c.said_at, ''
+SELECT c.run_id, c.agent_id, c.message_id, c.said, c.headline, c.said_at, '', nearest.distance
   FROM nearest JOIN recall_cards c ON c.id = nearest.card_id
  WHERE c.group_id = ?3
  ORDER BY nearest.distance, c.said_at DESC, c.id DESC";
@@ -221,17 +221,20 @@ impl Store {
         embedding: &[u8],
         limit: u32,
         max_distance: f32,
-    ) -> Result<Vec<Card>, StoreError> {
+    ) -> Result<Vec<(Card, f32)>, StoreError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare_cached(MEANING)?;
-        let rows =
-            stmt.query_map(params![embedding, limit, group.to_string(), max_distance], read)?;
+        let rows = stmt
+            .query_map(params![embedding, limit, group.to_string(), max_distance], |row| {
+                Ok((read(row)?, row.get(7)?))
+            })?;
         let mut cards = Vec::new();
         for row in rows {
-            let (mut card, said) = row??;
+            let (read, distance) = row?;
+            let (mut card, said) = read?;
             card.said =
                 recall::excerpt(&said, &said.chars().take(recall::WHOLE_CHARS).collect::<String>());
-            cards.push(card);
+            cards.push((card, distance));
         }
         Ok(cards)
     }
@@ -395,7 +398,7 @@ mod tests {
         store.forget_recall(cedric).unwrap();
         let remaining = store.recall_by_meaning(other.id, &packed, 5, 0.01).unwrap();
         assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].agent_id, dora);
+        assert_eq!(remaining[0].0.agent_id, dora);
         let left = store.recall_cards(other.id).unwrap();
         assert_eq!(left.iter().map(|c| c.agent_id).collect::<Vec<_>>(), vec![dora]);
         assert_eq!(found(&store, other.id, "plumber").len(), 1);

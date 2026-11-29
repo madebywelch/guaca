@@ -21,8 +21,10 @@ const DIMENSIONS: usize = 384;
 const VECTOR_SCALE: f32 = 256.0;
 const MAX_INPUT_BYTES: usize = 4096;
 const MAX_TOKENS: usize = 96;
-const CONTEXTUAL_MIN_SIMILARITY: f32 = 0.2475;
-const GENERAL_MIN_SIMILARITY: f32 = 0.40;
+const ISOLATED_MIN_SIMILARITY: f32 = 0.2475;
+const ISOLATED_MIN_LEAD: f32 = 0.17;
+const MIN_SIMILARITY: f32 = 0.40;
+const ADDITIONAL_MIN_SIMILARITY: f32 = 0.375;
 const PERSONAL_REFERENCES: &[&str] =
     &["i", "my", "mine", "myself", "we", "our", "ours", "ourselves"];
 const ACKNOWLEDGMENT_WEIGHT: f32 = 0.9;
@@ -36,6 +38,9 @@ type ModelError = Box<dyn Error + Send + Sync>;
 type ModelSlot = OnceLock<Option<Model>>;
 
 static SHIPPED_MODEL: ModelSlot = OnceLock::new();
+
+#[cfg(test)]
+mod development;
 
 struct Model {
     tokenizer: Tokenizer,
@@ -252,18 +257,20 @@ fn add_meaning(
     let Some(vector) = model.embed(&question) else {
         return;
     };
-    let similarity = if question[QUERY_PREFIX.len()..]
+    let personal = question[QUERY_PREFIX.len()..]
         .split(|c: char| !c.is_alphabetic())
-        .any(|word| PERSONAL_REFERENCES.iter().any(|known| word.eq_ignore_ascii_case(known)))
-    {
-        CONTEXTUAL_MIN_SIMILARITY
-    } else {
-        GENERAL_MIN_SIMILARITY
-    };
-    let distance = VECTOR_SCALE * (2.0 * (1.0 - similarity)).sqrt();
+        .any(|word| PERSONAL_REFERENCES.iter().any(|known| word.eq_ignore_ascii_case(known)));
+    let minimum =
+        if personal { ISOLATED_MIN_SIMILARITY - ISOLATED_MIN_LEAD } else { MIN_SIMILARITY };
+    let distance = VECTOR_SCALE * (2.0 * (1.0 - minimum)).sqrt();
     match store.recall_by_meaning(group, &vector, CANDIDATES, distance) {
         Ok(hits) => {
-            for hit in hits {
+            let limit = if personal {
+                contextual_limit(hits.iter().map(|(_, distance)| similarity(*distance)))
+            } else {
+                hits.len()
+            };
+            for (hit, _) in hits.into_iter().take(limit) {
                 if ranked.iter().all(|card| card.run_id != hit.run_id) {
                     ranked.push(hit);
                 }
@@ -271,6 +278,21 @@ fn add_meaning(
         }
         Err(err) => tracing::warn!(%err, "could not search recall by meaning"),
     }
+}
+
+fn similarity(distance: f32) -> f32 {
+    1.0 - (distance / VECTOR_SCALE).powi(2) / 2.0
+}
+
+fn contextual_limit(mut nearest: impl Iterator<Item = f32>) -> usize {
+    let Some(best) = nearest.next() else {
+        return 0;
+    };
+    if best >= MIN_SIMILARITY {
+        return 1 + nearest.take_while(|score| *score >= ADDITIONAL_MIN_SIMILARITY).count();
+    }
+    let isolated = nearest.next().is_none_or(|next| best - next >= ISOLATED_MIN_LEAD);
+    usize::from(best >= ISOLATED_MIN_SIMILARITY && isolated)
 }
 
 impl Drop for Recall {

@@ -448,7 +448,9 @@ async fn the_held_out_score() {
         RECALL_NOTHING.len()
     );
     println!("personal recall-nothing: {personal_clean} of {}", PERSONAL_RECALL_NOTHING.len());
+    assert!(found >= 9, "at least 9 held-out questions must recall the relevant card");
     assert_eq!(clean, RECALL_NOTHING.len(), "unrelated questions must leave recall empty");
+    assert!(personal_clean >= 14, "at least 14 personal negatives must leave recall empty");
 }
 
 #[derive(Default)]
