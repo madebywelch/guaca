@@ -983,7 +983,11 @@ mod tests {
             .await
             .expect_err("a browser that hangs up opens nothing");
         assert!(matches!(err, BrowserError::SettingUp), "{err:?}");
-        assert_eq!(sidecar.knocks.load(Ordering::SeqCst), 1, "a browser beside the host is not retried");
+        assert_eq!(
+            sidecar.knocks.load(Ordering::SeqCst),
+            1,
+            "a browser beside the host is not retried"
+        );
         assert_eq!(store.get_agent(agent).unwrap().unwrap().browser_id, None);
     }
 
