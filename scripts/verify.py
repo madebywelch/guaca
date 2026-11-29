@@ -10,6 +10,7 @@ USAGE = """Verify Guaca end to end, the way a person uses it.
     scripts/verify.py doctor              is this checkout ready to verify?
     scripts/verify.py build               the web bundle and both Hosts
     scripts/verify.py launch              a scratch Host and stand-in model to drive by hand
+    scripts/verify.py shots DIRECTORY     capture the staged window in paper and ink
     scripts/verify.py mac [probe args]    the Mac-only half: scripts/probe.py, on a Mac
 
 Each run starts the daemon (guacad) from an empty data directory on a free
@@ -64,11 +65,11 @@ def start_browser() -> float:
     return round(time.monotonic() - began, 1)
 
 
-def build() -> None:
+def build(hosts: tuple[tuple[str, Path], ...] = (("server", GUACAD), ("server,probe-host", GUACAD_CLOCK))) -> None:
     print("==> pnpm build", file=sys.stderr)
     subprocess.run(["pnpm", "build"], cwd=ROOT, check=True)
-    GUACAD.parent.mkdir(parents=True, exist_ok=True)
-    for features, binary in (("server", GUACAD), ("server,probe-host", GUACAD_CLOCK)):
+    for features, binary in hosts:
+        binary.parent.mkdir(parents=True, exist_ok=True)
         step = ["cargo", "build", "--manifest-path", str(MANIFEST), "--no-default-features",
                 "--features", features, "--bin", "guacad"]
         print(f"==> {' '.join(step)}", file=sys.stderr)
@@ -180,6 +181,15 @@ def main() -> int:
     if args.scenarios[:1] == ["mac"]:
         probe = ROOT / "scripts/probe.py"
         return subprocess.call([sys.executable, str(probe), *args.scenarios[1:], *rest])
+    if args.scenarios[:1] == ["shots"] and len(args.scenarios) == 2 and not rest:
+        from e2e.shots import capture, clock_library
+
+        library = clock_library()
+        subprocess.run(["pnpm", "install", "--frozen-lockfile"], cwd=ROOT, check=True)
+        binary = GUACAD.with_name("guacad-shots")
+        build((("server", binary),))
+        capture(Path(args.scenarios[1]).resolve(), library, binary)
+        return 0
     if rest:
         parser.error(f"unrecognized arguments: {' '.join(rest)}")
     if args.list:
