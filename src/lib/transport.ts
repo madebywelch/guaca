@@ -3,13 +3,11 @@ import { diagnostic } from "./diagnostic";
 import constants from "./mirrors/constants.json";
 import { compatibility, parseHealth } from "./releases";
 import type { NotificationAccess, UiEvent } from "./types";
+import { randomUuid } from "./uuid";
 
 export const desktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-export const PAGE_ID: string =
-  typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : Math.random().toString(36).slice(2);
+export const PAGE_ID = randomUuid();
 
 const CLIENT = { version: VERSION, build: COMMIT, desktop, id: PAGE_ID };
 
@@ -634,7 +632,7 @@ async function permitted(): Promise<boolean> {
         (await plugin.isPermissionGranted()) || (await plugin.requestPermission()) === "granted"
       );
     }
-    if (typeof Notification === "undefined") return false;
+    if (window.isSecureContext === false || typeof Notification === "undefined") return false;
     return (
       Notification.permission === "granted" ||
       (await Notification.requestPermission()) === "granted"

@@ -5,6 +5,7 @@ import { crewFor, FIRST_TASKS, named, readCrewOffer, saveCrewOffer } from "../li
 import { useStore } from "../lib/store";
 import { isUnreachable } from "../lib/transport";
 import { type AgentCard, asSentence, errorMessage } from "../lib/types";
+import { randomUuid } from "../lib/uuid";
 
 export function CrewOffer({ agent }: { agent: AgentCard }) {
   const [offer, setOffer] = useState(readCrewOffer);
@@ -33,7 +34,7 @@ export function CrewOffer({ agent }: { agent: AgentCard }) {
 
   const bring = async () => {
     if (busy) return;
-    const next = { ...offer, key: offer.key ?? crypto.randomUUID() };
+    const next = { ...offer, key: offer.key ?? randomUuid() };
     setError("");
     try {
       saveCrewOffer(next);

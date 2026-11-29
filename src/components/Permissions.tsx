@@ -11,6 +11,7 @@ import {
   type PermissionRule,
   type PermissionRuleDraft,
 } from "../lib/types";
+import { randomUuid } from "../lib/uuid";
 import { Icon } from "./Icon";
 
 const CLASSES: Record<PermissionClass, string> = {
@@ -305,7 +306,7 @@ export function Permissions({ groupId }: { groupId: string | null }) {
                             ...value
                           } = rule;
                           setEditing(rule);
-                          setConditionIds(value.conditions.map(() => crypto.randomUUID()));
+                          setConditionIds(value.conditions.map(() => randomUuid()));
                           setDraft(value);
                         }}
                       >
@@ -436,7 +437,7 @@ export function Permissions({ groupId }: { groupId: string | null }) {
               disabled={draft.conditions.length >= 20}
               onClick={() => {
                 const field = FIELDS[draft.class][0]!;
-                setConditionIds([...conditionIds, crypto.randomUUID()]);
+                setConditionIds([...conditionIds, randomUuid()]);
                 setDraft({
                   ...draft,
                   conditions: [

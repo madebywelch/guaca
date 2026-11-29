@@ -5,6 +5,7 @@ import { localHost } from "../lib/host";
 import { api } from "../lib/ipc";
 import { prefersReducedMotion } from "../lib/motion";
 import { useStore } from "../lib/store";
+import { desktop } from "../lib/transport";
 import { type AgentCard, type Browser, errorMessage, type LocalBrowser } from "../lib/types";
 import { Grant } from "./Grant";
 
@@ -188,6 +189,7 @@ export function BrowserScreen({ agent }: Props) {
   if (!configured) return null;
 
   const live = given && browser?.state === "running" && browser?.liveViewUrl;
+  const clipboardUnavailable = !desktop && window.isSecureContext === false;
 
   const asDialog = full
     ? { role: "dialog", "aria-modal": true, "aria-label": `${agent.name}'s browser` }
@@ -298,6 +300,11 @@ export function BrowserScreen({ agent }: Props) {
               </div>
             )}
 
+            {live && clipboardUnavailable && (
+              <p className="screen__note screen__clipboard">
+                To paste into this browser, open Guaca over HTTPS. You can still type here.
+              </p>
+            )}
             {live ? (
               <div className="screen__frame">
                 <iframe
@@ -305,7 +312,9 @@ export function BrowserScreen({ agent }: Props) {
                   ref={frame}
                   title={`${agent.name}'s browser`}
                   src={browser.liveViewUrl ?? ""}
-                  allow="autoplay; clipboard-read; clipboard-write"
+                  allow={
+                    clipboardUnavailable ? "autoplay" : "autoplay; clipboard-read; clipboard-write"
+                  }
                 />
                 {!full && (
                   <button

@@ -5,6 +5,7 @@ const {
   adoptInvitation,
   invoke,
   isUnreachable,
+  mayNotify,
   probe,
   setToken,
   settleInvitation,
@@ -94,6 +95,15 @@ describe("an invitation", () => {
     expect(token()).toBe("");
     expect(window.location.hash).toBe("#settings");
   });
+});
+
+it("does not request browser notification permission on plain HTTP", async () => {
+  const requestPermission = vi.fn(async () => "granted");
+  vi.stubGlobal("isSecureContext", false);
+  vi.stubGlobal("Notification", { permission: "default", requestPermission });
+
+  await expect(mayNotify()).resolves.toBe(false);
+  expect(requestPermission).not.toHaveBeenCalled();
 });
 
 describe("a window pointed at a box", () => {
