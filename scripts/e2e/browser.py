@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -47,6 +48,8 @@ CLOCK = """(() => {
 
 WINDOW = (1280, 860)
 ACTIONABLE_SECONDS = 10
+BROWSER_START_SECONDS = 180
+PROCESS_POLL_SECONDS = 0.1
 
 
 class BrowserError(Exception):
@@ -146,8 +149,37 @@ class Browser:
         self._cond = threading.Condition()
         self._listeners: list[Callable[[dict], None]] = []
         self.session: str | None = None
-        threading.Thread(target=self._read, daemon=True).start()
+        try:
+            threading.Thread(target=self._read, daemon=True).start()
+            self._wait_until_ready()
+        except BaseException:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                self.proc.wait(timeout=PROCESS_POLL_SECONDS)
+            except subprocess.TimeoutExpired:
+                pass
+            self._close_pipes()
+            raise
 
+
+    def _wait_until_ready(self) -> None:
+        started = time.monotonic()
+        try:
+            self._request("Browser.getVersion", None, False, BROWSER_START_SECONDS)
+        except BrowserError as error:
+            code = self.proc.poll()
+            if code is None and isinstance(error, BrowserGone):
+                try:
+                    code = self.proc.wait(timeout=PROCESS_POLL_SECONDS)
+                except subprocess.TimeoutExpired:
+                    pass
+            elapsed = time.monotonic() - started
+            state = "still alive" if code is None else f"exited with code {code}"
+            raise BrowserError(f"Chromium startup failed after {elapsed:.2f}s ({state}): {error}\n"
+                               f"{self.log.name} tail: {self._log_excerpt()}") from None
 
     def _read(self) -> None:
         rest = b""
@@ -176,6 +208,12 @@ class Browser:
         self._listeners.append(listener)
 
     def send(self, method: str, params: dict | None = None, session: bool = True, timeout: float = 30) -> dict:
+        try:
+            return self._request(method, params, session, timeout)
+        except BrowserGone:
+            raise BrowserGone(f"{method}: {self.why_gone()}") from None
+
+    def _request(self, method: str, params: dict | None, session: bool, timeout: float) -> dict:
         with self._lock:
             self._next += 1
             ident = self._next
@@ -185,16 +223,18 @@ class Browser:
         try:
             os.write(self._out, json.dumps(message).encode() + b"\0")
         except BrokenPipeError:
-            raise BrowserGone(f"{method}: {self.why_gone()}") from None
+            raise BrowserGone("the browser closed its pipe") from None
         deadline = time.monotonic() + timeout
         with self._cond:
             while ident not in self._answers:
+                if self.proc.poll() is not None:
+                    raise BrowserGone("the browser exited")
                 if -1 in self._answers:
-                    raise BrowserGone(f"{method}: {self.why_gone()}")
+                    raise BrowserGone("the browser closed its pipe")
                 left = deadline - time.monotonic()
                 if left <= 0:
                     raise BrowserError(f"{method}: no answer within {timeout:g}s")
-                self._cond.wait(left)
+                self._cond.wait(min(left, PROCESS_POLL_SECONDS))
             answer = self._answers.pop(ident)
         if "error" in answer:
             raise BrowserError(f"{method}: {answer['error'].get('message')}")
@@ -205,9 +245,12 @@ class Browser:
             code = self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             code = None
+        return f"the browser went away (exit {code}): {self._log_excerpt()}"
+
+    def _log_excerpt(self) -> str:
         lines = self.log.read_text(errors="replace").strip().splitlines() if self.log.exists() else []
-        said = [line for line in lines if ":FATAL:" in line][:1] or lines[-5:]
-        return f"the browser went away (exit {code}): " + (" | ".join(said) or "it said nothing")
+        fatal = [line for line in lines[:-5] if ":FATAL:" in line][:1]
+        return " | ".join(fatal + lines[-5:]) or "it said nothing"
 
     def open(self, url: str, within: float = 30) -> None:
         target = self.send("Target.createTarget", {"url": "about:blank"}, session=False, timeout=within)["targetId"]
@@ -235,6 +278,9 @@ class Browser:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait()
+        self._close_pipes()
+
+    def _close_pipes(self) -> None:
         for fd in (self._out, self._in):
             try:
                 os.close(fd)

@@ -205,18 +205,63 @@ class Pipe(unittest.TestCase):
                 page.press(page.find("button", "Deny")[0])
         self.assertLess(time.monotonic() - started, 1)
 
-    def test_a_browser_that_dies_at_launch_says_why_and_never_breaks_the_pipe(self) -> None:
+    def stand_in(self, temp: str, program: str) -> str:
+        binary = Path(temp) / "chromium"
+        binary.write_text(program)
+        binary.chmod(0o755)
+        return str(binary)
+
+    def test_a_slow_browser_answers_the_startup_probe_before_opening_a_page(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            binary = Path(temp) / "chromium"
-            binary.write_text("#!/bin/sh\necho '[1:1:FATAL:zygote_host_impl_linux.cc] No usable sandbox!' >&2\n"
-                              "for frame in 1 2 3 4 5 6; do echo \"#$frame 0x0\" >&2; done\nexit 133\n")
-            binary.chmod(0o755)
-            browser = Browser(Path(temp) / "run" / "profile", binary=str(binary))
-            with self.assertRaisesRegex(BrowserError, r"exit 133.*No usable sandbox"):
-                browser.open("about:blank")
-            with self.assertRaisesRegex(BrowserError, "No usable sandbox"):
-                browser.send("Page.captureScreenshot")
-            browser.close()
+            binary = self.stand_in(temp, """#!/usr/bin/env python3
+import json
+import os
+import time
+
+with os.fdopen(3, "rb") as commands:
+    frame = bytearray()
+    while byte := commands.read(1):
+        if byte != b"\\0":
+            frame.extend(byte)
+            continue
+        command = json.loads(frame)
+        frame.clear()
+        method = command["method"]
+        if command["id"] == 1:
+            time.sleep(0.4)
+            assert method == "Browser.getVersion"
+        result = {"Target.createTarget": {"targetId": "target"},
+                  "Target.attachToTarget": {"sessionId": "session"}}.get(method, {})
+        os.write(4, json.dumps({"id": command["id"], "result": result}).encode() + b"\\0")
+        if method == "Browser.close":
+            break
+""")
+            with mock.patch("e2e.browser.BROWSER_START_SECONDS", 2):
+                browser = Browser(Path(temp) / "profile", binary=binary)
+            try:
+                browser.open("about:blank", within=0.2)
+                self.assertEqual(browser.session, "session")
+            finally:
+                browser.close()
+
+    def test_a_browser_that_exits_at_launch_reports_the_exit_even_if_its_pipe_stays_open(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            binary = self.stand_in(temp, "#!/bin/sh\necho '[1:1:FATAL:zygote_host_impl_linux.cc] No usable sandbox!' >&2\n"
+                                  "for frame in 1 2 3 4 5 6; do echo \"#$frame 0x0\" >&2; done\nsleep 10 &\nexit 133\n")
+            started = time.monotonic()
+            with mock.patch("e2e.browser.BROWSER_START_SECONDS", 5):
+                with self.assertRaisesRegex(BrowserError, r"(?s)exited with code 133.*chromium\.log.*No usable sandbox.*#6"):
+                    Browser(Path(temp) / "profile", binary=binary)
+            self.assertLess(time.monotonic() - started, 2)
+
+    def test_a_browser_that_never_answers_reports_the_startup_budget_and_its_log(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            binary = self.stand_in(temp, "#!/bin/sh\necho 'waiting for the browser UI thread' >&2\nexec sleep 10\n")
+            started = time.monotonic()
+            with mock.patch("e2e.browser.BROWSER_START_SECONDS", 0.4):
+                with self.assertRaisesRegex(BrowserError, r"(?s)still alive.*within 0\.4s.*chromium\.log.*browser UI thread"):
+                    Browser(Path(temp) / "profile", binary=binary)
+            self.assertLess(time.monotonic() - started, 2)
 
 
 class Reading(unittest.TestCase):
