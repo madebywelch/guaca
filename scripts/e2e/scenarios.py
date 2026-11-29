@@ -2334,6 +2334,9 @@ def scenario_answer(w: World) -> None:
             [a["state"] for a in approvals(w)] == ["answered"] and "Early" in said(w, AGENT)[-1],
             observed={"approvals": [a["state"] for a in approvals(w)], "said": said(w, AGENT)[-1]})
 
+    w.wait("the reply is shown and the composer clears its question hint",
+           lambda: "Booked:" in (text := ui.text()) and f"to answer {AGENT}" not in text
+           and ui.evaluate(look.SETTLED))
     ui.click("combobox", f"Write to {AGENT}")
     w.wait("the composer has the focus again", lambda: ui.focused() == ("combobox", f"Write to {AGENT}"))
     ui.key("Tab")
