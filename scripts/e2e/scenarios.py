@@ -735,6 +735,11 @@ def bars_hold(w: World, surface: str) -> tuple[list[str], dict[str, dict]]:
         look_surface(w, surface)
         for screen in LOOK_SCREENS:
             show(w, screen)
+            if screen == "the Groups sheet":
+                w.wait("the Groups sheet wordmark appears", lambda: ui.evaluate(
+                    "!!document.querySelector('.sheet .brand[data-named]')"))
+                w.wait("the Groups sheet wordmark folds away", lambda: ui.evaluate(
+                    "document.querySelector('.sheet .brand__name')?.getBoundingClientRect().width === 0"))
             laid.setdefault(screen, {})[mode] = laid_out(w, screen)
             w.capture(f"{screen} in {surface}, {mode} scroll bars")
             dismiss(w)
