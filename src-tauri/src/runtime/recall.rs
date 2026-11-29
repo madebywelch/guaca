@@ -137,7 +137,16 @@ impl Model {
 
 enum Source {
     Shipped,
-    Override { path: PathBuf, slot: Box<ModelSlot> },
+    Override {
+        path: PathBuf,
+        slot: Box<ModelSlot>,
+    },
+    #[cfg(all(test, feature = "server"))]
+    Blocked {
+        started: Arc<tokio::sync::Notify>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        slot: Box<ModelSlot>,
+    },
 }
 
 impl Source {
@@ -145,6 +154,8 @@ impl Source {
         match self {
             Self::Shipped => &SHIPPED_MODEL,
             Self::Override { slot, .. } => slot,
+            #[cfg(all(test, feature = "server"))]
+            Self::Blocked { slot, .. } => slot,
         }
     }
 
@@ -154,6 +165,12 @@ impl Source {
                 let path = match self {
                     Self::Shipped => model_dir(),
                     Self::Override { path, .. } => path.clone(),
+                    #[cfg(all(test, feature = "server"))]
+                    Self::Blocked { started, release, .. } => {
+                        started.notify_one();
+                        let _ = release.lock().recv();
+                        return None;
+                    }
                 };
                 match Model::open(&path) {
                     Ok(model) => Some(model),
@@ -188,7 +205,8 @@ fn model_dir() -> PathBuf {
 
 pub(super) struct Recall {
     source: Arc<Source>,
-    vectors_ready: Arc<AtomicBool>,
+    #[cfg(all(test, feature = "server"))]
+    test_source: OnceLock<Arc<Source>>,
     indexer: OnceLock<JoinHandle<()>>,
 }
 
@@ -198,13 +216,24 @@ impl Recall {
             Some(path) => Source::Override { path, slot: Box::default() },
             None => Source::Shipped,
         });
-        Self { source, vectors_ready: Default::default(), indexer: OnceLock::new() }
+        Self {
+            source,
+            #[cfg(all(test, feature = "server"))]
+            test_source: OnceLock::new(),
+            indexer: OnceLock::new(),
+        }
+    }
+
+    fn source(&self) -> Arc<Source> {
+        #[cfg(all(test, feature = "server"))]
+        if let Some(source) = self.test_source.get() {
+            return source.clone();
+        }
+        self.source.clone()
     }
 
     pub fn start(&self, handle: &Handle, store: &Store) {
-        self.indexer.get_or_init(|| {
-            handle.spawn(index(store.clone(), self.source.clone(), self.vectors_ready.clone()))
-        });
+        self.indexer.get_or_init(|| handle.spawn(index(store.clone(), self.source())));
     }
 
     pub async fn search(&self, store: &Store, group: GroupId, parts: Vec<String>) -> Vec<Card> {
@@ -213,16 +242,13 @@ impl Recall {
             return Vec::new();
         };
         let store = store.clone();
-        let source = self.source.clone();
-        let vectors_ready = self.vectors_ready.load(Ordering::Acquire);
+        let source = self.source();
         tokio::task::spawn_blocking(move || {
             let mut ranked = store.recall(group, &query, CANDIDATES).unwrap_or_else(|err| {
                 tracing::warn!(%err, "could not search recall by words");
                 Vec::new()
             });
-            if let Some(model) =
-                source.slot().get().and_then(Option::as_ref).filter(|_| vectors_ready)
-            {
+            if let Some(model) = source.slot().get().and_then(Option::as_ref) {
                 add_meaning(&store, group, &parts, model, &mut ranked);
             }
             ranked
@@ -306,13 +332,12 @@ enum Indexed {
     Unavailable,
 }
 
-async fn index(store: Store, source: Arc<Source>, vectors_ready: Arc<AtomicBool>) {
+async fn index(store: Store, source: Arc<Source>) {
     let written = store.recall_written();
     loop {
         let store = store.clone();
         let source = source.clone();
-        let ready = vectors_ready.clone();
-        match tokio::task::spawn_blocking(move || index_one(&store, &source, &ready)).await {
+        match tokio::task::spawn_blocking(move || index_one(&store, &source)).await {
             Ok(Ok(Indexed::Card)) => tokio::time::sleep(BACKFILL_PAUSE).await,
             Ok(Ok(Indexed::Idle)) => {
                 let _ = tokio::time::timeout(INDEX_IDLE_POLL, written.notified()).await;
@@ -330,20 +355,12 @@ async fn index(store: Store, source: Arc<Source>, vectors_ready: Arc<AtomicBool>
     }
 }
 
-fn index_one(
-    store: &Store,
-    source: &Source,
-    vectors_ready: &AtomicBool,
-) -> Result<Indexed, StoreError> {
-    if !vectors_ready.load(Ordering::Relaxed) {
-        store.initialize_recall()?;
-        vectors_ready.store(true, Ordering::Release);
-    }
-    let Some(job) = store.next_recall_vector()? else {
-        return Ok(Indexed::Idle);
-    };
+fn index_one(store: &Store, source: &Source) -> Result<Indexed, StoreError> {
     let Some(model) = source.load() else {
         return Ok(Indexed::Unavailable);
+    };
+    let Some(job) = store.next_recall_vector()? else {
+        return Ok(Indexed::Idle);
     };
     let mut text = String::new();
     for field in [&job.said, &job.headline] {
@@ -356,4 +373,87 @@ fn index_one(
     };
     store.finish_recall_vector(&job, &vector)?;
     Ok(Indexed::Card)
+}
+
+#[cfg(all(test, feature = "server"))]
+#[tokio::test]
+async fn health_and_word_recall_answer_while_the_model_is_loading() {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    use crate::boot::Paths;
+    use crate::db::migrations::{latest_version, DEFAULT_GROUP_ID};
+    use crate::domain::ids::{AgentId, MessageId, RunId};
+    use crate::server::{bind, Settings};
+
+    let root = tempfile::tempdir().unwrap();
+    let bound = bind(Settings {
+        root: root.path().to_path_buf(),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        token: "test-token".into(),
+        web: None,
+        origin: None,
+        updater: None,
+        browser: None,
+        space: false,
+    })
+    .await
+    .unwrap();
+    let addr = bound.addr;
+    let runtime = bound.runtime().clone();
+    let recall = &runtime.inner.recall;
+    let conn = rusqlite::Connection::open(Paths::under(root.path()).db()).unwrap();
+    let version = conn.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0));
+    assert_eq!(version.unwrap(), latest_version());
+    assert!(recall.indexer.get().is_none());
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let (release, gate) = std::sync::mpsc::channel();
+    let source = Arc::new(Source::Blocked {
+        started: started.clone(),
+        release: Mutex::new(gate),
+        slot: Box::default(),
+    });
+    assert!(recall.test_source.set(source.clone()).is_ok());
+
+    let mut serving = Box::pin(bound.serve());
+    assert!(serving.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+    assert!(recall.indexer.get().is_some());
+    let server = tokio::spawn(serving);
+    started.notified().await;
+
+    let response = reqwest::get(format!("http://{addr}/health")).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(body["status"], "ok");
+
+    let conn = runtime.store().conn().unwrap();
+    let agent = AgentId::new();
+    let run = RunId::new();
+    conn.execute(
+        "INSERT INTO agents (id, name, avatar, color, model, system_prompt, lifecycle,
+                             created_at, updated_at, group_id)
+         VALUES (?1, 'Anna', 'orb', '#7fb069', 'test', '', 'active', 1, 1, ?2)",
+        rusqlite::params![agent.to_string(), DEFAULT_GROUP_ID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO recall_cards (run_id, agent_id, group_id, message_id, said, headline, said_at)
+         VALUES (?1, ?2, ?3, ?4, 'The plumber is named Ivo.', 'Noted.', 1)",
+        rusqlite::params![
+            run.to_string(),
+            agent.to_string(),
+            DEFAULT_GROUP_ID,
+            MessageId::new().to_string()
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let group = DEFAULT_GROUP_ID.parse().unwrap();
+    let matches = recall.search(runtime.store(), group, vec!["Who was the plumber?".into()]).await;
+    assert_eq!(matches.iter().map(|card| card.run_id).collect::<Vec<_>>(), [run]);
+    assert!(source.slot().get().is_none(), "the model loader is still blocked");
+    release.send(()).unwrap();
+    server.abort();
 }

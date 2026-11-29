@@ -913,23 +913,13 @@ impl Runtime {
         disk: OnDisk,
         events: Arc<dyn EventSink>,
     ) -> Self {
-        Self::with_handle(tokio::runtime::Handle::current(), store, llm, config, disk, events)
-    }
-
-    pub fn with_handle(
-        handle: tokio::runtime::Handle,
-        store: Store,
-        llm: LlmClient,
-        config: AppConfig,
-        disk: OnDisk,
-        events: Arc<dyn EventSink>,
-    ) -> Self {
-        let runtime = Self::with_handle_before_recall(handle, store, llm, config, disk, events);
+        let runtime =
+            Self::with_handle(tokio::runtime::Handle::current(), store, llm, config, disk, events);
         runtime.start_recall();
         runtime
     }
 
-    pub(crate) fn with_handle_before_recall(
+    pub(crate) fn with_handle(
         handle: tokio::runtime::Handle,
         store: Store,
         llm: LlmClient,

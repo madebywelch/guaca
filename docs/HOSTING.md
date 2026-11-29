@@ -238,14 +238,14 @@ record of messages it sent. [What interrupts the operator](ATTENTION.md#what-int
 
 ## Opening a workspace is one act
 
-`boot.rs` opens the database, expires stale approvals, loads settings and
-starts the runtime, scheduler, sign-in sweep and viewers. Once the HTTP
-listener can answer, the host starts compost and prepares the recall vector
-index in the background. Recall uses word search while the index or its model
-is starting. Only the backend invokes this startup. Opening, closing or switching desktop windows does not
-start another copy of these loops. Work in flight is put down when the backend
-stops and picked up when it starts; what could not be put down is reported
-interrupted and never replayed.
+`boot.rs` opens the database, runs all migrations, expires stale approvals,
+loads settings and starts the runtime, scheduler, sign-in sweep, compost and
+viewers. Once the HTTP listener can answer, the host loads the recall model
+and starts indexing cards in the background. Recall uses word search while the
+model loads. Only the backend invokes this startup. Opening, closing or
+switching desktop windows does not start another copy of these loops. Work in
+flight is put down when the backend stops and picked up when it starts; what
+could not be put down is reported interrupted and never replayed.
 
 ## Resources belong to the backend
 

@@ -2255,7 +2255,6 @@ END;
 ];
 
 pub const DEFAULT_GROUP_ID: &str = "00000000-0000-4000-8000-000000000001";
-pub(super) const RECALL_VECTORS_VERSION: i32 = 84;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
@@ -2277,19 +2276,11 @@ pub fn latest_version() -> i32 {
 
 pub fn run(conn: &mut Connection) -> Result<i32, MigrationError> {
     super::recall::register_vectors(conn)?;
-    run_to(conn, latest_version(), latest_version())
-}
-
-pub(super) fn run_before_recall(conn: &mut Connection) -> Result<i32, MigrationError> {
-    run_to(conn, RECALL_VECTORS_VERSION - 1, latest_version())
-}
-
-fn run_to(conn: &mut Connection, target: i32, supported: i32) -> Result<i32, MigrationError> {
     let enforced: bool = conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
     if enforced {
         conn.pragma_update(None, "foreign_keys", false)?;
     }
-    let applied = apply(conn, target, supported);
+    let applied = apply(conn, latest_version());
     if enforced {
         let _ = conn.pragma_update(None, "foreign_keys", true);
     }
@@ -2312,13 +2303,13 @@ fn has_table(conn: &Connection, name: &str) -> Result<bool, rusqlite::Error> {
     )
 }
 
-fn apply(conn: &mut Connection, target: i32, supported: i32) -> Result<i32, MigrationError> {
+fn apply(conn: &mut Connection, target: i32) -> Result<i32, MigrationError> {
     loop {
         let tx: Transaction<'_> = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
 
-        if current > supported {
-            return Err(MigrationError::FromTheFuture { found: current, supported });
+        if current > target {
+            return Err(MigrationError::FromTheFuture { found: current, supported: target });
         }
 
         if matches!(current, 45 | 46) && has_remote(&tx)? {
@@ -2334,8 +2325,7 @@ fn apply(conn: &mut Connection, target: i32, supported: i32) -> Result<i32, Migr
             }
         }
 
-        let Some((version, sql)) = MIGRATIONS.iter().find(|(v, _)| current < *v && *v <= target)
-        else {
+        let Some((version, sql)) = MIGRATIONS.iter().find(|(v, _)| current < *v) else {
             return Ok(current);
         };
 
@@ -2805,7 +2795,7 @@ mod tests {
             .unwrap();
         assert_eq!(old_query, "access");
         assert!(matches!(
-            apply(&mut conn, 67, 67),
+            apply(&mut conn, 67),
             Err(MigrationError::FromTheFuture { found, supported: 67 }) if found == latest_version()
         ));
     }

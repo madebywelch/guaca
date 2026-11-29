@@ -6,7 +6,7 @@ use rusqlite::{ffi, params, Connection, OptionalExtension, Row, TransactionBehav
 use sqlite_vec as _;
 use tokio::sync::Notify;
 
-use super::{migrations, Store, StoreError};
+use super::{Store, StoreError};
 use crate::domain::ids::{AgentId, GroupId, RunId};
 use crate::domain::recall::{self, Card, ELLIPSIS, EXCERPT_TOKENS};
 
@@ -84,14 +84,6 @@ pub(super) fn register_vectors(conn: &Connection) -> rusqlite::Result<()> {
     Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), message))
 }
 
-pub(super) fn prepare_to_forget(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
-    let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))?;
-    if version >= migrations::RECALL_VECTORS_VERSION {
-        register_vectors(tx)?;
-    }
-    Ok(())
-}
-
 pub(crate) struct VectorJob {
     card: i64,
     run: String,
@@ -154,12 +146,6 @@ impl Store {
         Ok(cards)
     }
 
-    pub(crate) fn initialize_recall(&self) -> Result<(), StoreError> {
-        let mut conn = self.conn()?;
-        migrations::run(&mut conn)?;
-        Ok(())
-    }
-
     pub(crate) fn recall_written(&self) -> Arc<Notify> {
         self.recall_written.clone()
     }
@@ -196,7 +182,6 @@ impl Store {
         embedding: &[u8],
     ) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
-        register_vectors(&conn)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let card: Option<(String, String, bool)> = tx
             .query_row(
@@ -237,7 +222,6 @@ impl Store {
         max_distance: f32,
     ) -> Result<Vec<(Card, f32)>, StoreError> {
         let conn = self.conn()?;
-        register_vectors(&conn)?;
         let mut stmt = conn.prepare_cached(MEANING)?;
         let rows = stmt
             .query_map(params![embedding, limit, group.to_string(), max_distance], |row| {
@@ -273,7 +257,6 @@ impl Store {
     pub fn forget_recall(&self, agent: AgentId) -> Result<usize, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        prepare_to_forget(&tx)?;
         let forgotten =
             tx.execute("DELETE FROM recall_cards WHERE agent_id = ?1", [agent.to_string()])?;
         tx.commit()?;

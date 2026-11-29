@@ -72,8 +72,8 @@ pub async fn open(
         Err(err) => tracing::warn!(%err, "could not add the starter skills"),
     }
 
-    let store = Store::open_before_recall(&db_path)
-        .map_err(|err| format!("could not open the workspace: {err}"))?;
+    let store =
+        Store::open(&db_path).map_err(|err| format!("could not open the workspace: {err}"))?;
     let recovered = recover(&store)?;
 
     let mut app_config =
@@ -85,7 +85,7 @@ pub async fn open(
     let subscription = Arc::new(Subscription::open(paths.config.join("subscription.json")));
     let account = Arc::new(account_store(paths.config.join("account.json")));
 
-    let runtime = Runtime::with_handle_before_recall(
+    let runtime = Runtime::with_handle(
         handle,
         store,
         crate::llm::openrouter::LlmClient::new()
@@ -102,6 +102,7 @@ pub async fn open(
     let started =
         runtime.resume(recovered).map_err(|err| format!("could not start the agents: {err}"))?;
     runtime.start_signin_sweep();
+    runtime.start_compost();
 
     let viewer_port = crate::proxy::start(runtime.store().clone())
         .await

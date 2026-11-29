@@ -75,6 +75,11 @@ const _: () = assert!(
 );
 
 impl Bound {
+    #[cfg(test)]
+    pub(crate) fn runtime(&self) -> &crate::runtime::Runtime {
+        &self.runtime
+    }
+
     pub async fn serve(self) -> Result<(), String> {
         let runtime = self.runtime;
         let draining = runtime.clone();
@@ -86,10 +91,7 @@ impl Bound {
             .into_future();
         let (served, ()) = tokio::join!(biased;
             http,
-            async {
-                runtime.start_recall();
-                runtime.start_compost();
-            }
+            async { runtime.start_recall() }
         );
         served.map_err(|err| format!("the server stopped: {err}"))
     }
