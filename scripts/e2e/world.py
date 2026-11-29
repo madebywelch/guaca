@@ -386,6 +386,7 @@ class Host:
         self.binary = binary
         self.minute_ms = minute_ms
         self.updater = updater
+        self.slack_api: str | None = None
         self.egress = egress
         self.port = 0
         self.token = secrets.token_hex(32)
@@ -421,6 +422,8 @@ class Host:
         }
         if self.minute_ms:
             env["GUACA_PROBE_MINUTE_MS"] = str(self.minute_ms)
+        if self.slack_api:
+            env["GUACA_SLACK_API"] = self.slack_api
         if self.updater:
             env["GUACA_UPDATER_SOCKET"] = str(self.updater)
         self.starts += 1
@@ -527,6 +530,15 @@ class World:
                          binary or (GUACAD_CLOCK if clock_minute_ms else GUACAD), clock_minute_ms,
                          self.updater.path if self.updater else None)
         self.browser: Browser | None = None
+        self.slack = None
+
+    def stand_in_slack(self):
+        from .slack import Slack
+
+        self.slack = Slack()
+        self.host.slack_api = self.slack.api
+        return self.slack
+
 
 
     def start(self, browser: bool = True) -> None:
@@ -571,7 +583,8 @@ class World:
     def close(self) -> None:
         for stop in (lambda: self.browser and self.browser.close(), self.host.stop,
                      self.model.stop, self.egress.stop, self.browser_egress.stop,
-                     lambda: self.updater and self.updater.stop()):
+                     lambda: self.updater and self.updater.stop(),
+                     lambda: self.slack and self.slack.stop()):
             try:
                 stop()
             except Exception:

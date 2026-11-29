@@ -98,6 +98,7 @@ import type {
   Skill,
   SkillDraft,
   SkillScope,
+  SlackStatus,
   Staged,
   SubscriptionStatus,
   TaskRecord,
@@ -257,6 +258,11 @@ export const api = {
   claimDelivery: (id: DeliveryId) => invoke<boolean>("claim_delivery", { id, client: PAGE_ID }),
   releaseDelivery: (id: DeliveryId) => invoke<boolean>("release_delivery", { id, client: PAGE_ID }),
   pushReport: () => invoke<PushReport>("push_report"),
+  interfaceStatus: () => invoke<SlackStatus>("interface_status"),
+  interfaceConnect: (botToken: string, appToken: string) =>
+    invoke<SlackStatus>("interface_connect", { botToken, appToken }),
+  interfacePairingCode: () => invoke<SlackStatus>("interface_pairing_code"),
+  interfaceDisconnect: () => invoke<SlackStatus>("interface_disconnect"),
   testPush: () => invoke<string>("test_push"),
   answerDecision: (id: string, answer: string, updatedAt: number) =>
     invoke<WorkDecision>("answer_decision", { id, answer, updatedAt }),
