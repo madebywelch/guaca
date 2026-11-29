@@ -787,7 +787,7 @@ def scenario_scrollbars(w: World) -> None:
     no_unscripted(w)
 
 
-SETTINGS_SECTIONS = ("General",) + SETTINGS_TABS
+SETTINGS_SECTIONS = ("General", *SETTINGS_TABS, "Interfaces")
 SETTINGS_FRAMES = ((1280, 820), (900, 700))
 SETTINGS_PAGE = """
 (() => {
@@ -864,8 +864,8 @@ def scenario_settings(w: World) -> None:
         fits[f"{width}x{height}"] = {key: value for key, value in ui.evaluate(SETTINGS_PAGE).items()
                                      if key in ("navScrolls", "tabs", "tabsShown")}
         w.capture(f"Settings at {width}x{height}")
-    w.check("at 1280x820 and 900x700 the section list shows all thirteen sections without scrolling",
-            all(not f["navScrolls"] and f["tabs"] == 13 and f["tabsShown"] == 13 for f in fits.values()),
+    w.check("at 1280x820 and 900x700 the section list shows all fourteen sections without scrolling",
+            all(not f["navScrolls"] and f["tabs"] == 14 and f["tabsShown"] == 14 for f in fits.values()),
             observed=fits)
 
     ui.click("tab", "Appearance")
@@ -982,7 +982,7 @@ def scenario_settings(w: World) -> None:
             w.wait(f"Settings lays out at {width}x{height}", lambda: ui.evaluate(look.SETTLED))
             fit = ui.evaluate(SETTINGS_PAGE)
             crowded[f"{state} at {width}x{height}"] = {
-                "fits": not fit["navScrolls"] and fit["tabs"] == 13 and fit["tabsShown"] == 13,
+                "fits": not fit["navScrolls"] and fit["tabs"] == 14 and fit["tabsShown"] == 14,
                 "notices": fit["notices"], "expected": notices}
             w.capture(f"Settings with {state} at {width}x{height}")
 
@@ -1010,7 +1010,7 @@ def scenario_settings(w: World) -> None:
     w.host.stop()
     w.wait("the page says the host cannot be reached", lambda: ui.find("button", "Retry"))
     crowd("the no-key banner, the host update notice and the unreachable host banner", 3)
-    w.check("with the no-key banner, then the host update notice, then the unreachable host banner showing, the section list still shows all thirteen sections without scrolling at 1280x820 and 900x700",
+    w.check("with the no-key banner, then the host update notice, then the unreachable host banner showing, the section list still shows all fourteen sections without scrolling at 1280x820 and 900x700",
             all(c["fits"] and c["notices"] == c["expected"] for c in crowded.values()), observed=crowded)
     ui.viewport(*look.FRAME)
     no_unscripted(w)
@@ -4574,7 +4574,94 @@ def scenario_moved(w: World) -> None:
     no_unscripted(w)
 
 
+def scenario_interfaces(w: World) -> None:
+    from .slack import APP, BOT, USER
+    from .world import ROOT
+
+    slack = w.stand_in_slack()
+    w.secrets.extend([BOT, APP])
+    w.model.script = hello
+    w.start()
+    first_run(w)
+    settled(w, 1)
+    ui = w.ui
+    ui.viewport(1280, 820)
+    ui.click("button", "App settings")
+    ui.click("tab", "Interfaces")
+    w.wait("Slack is shown as off", lambda: ui.find("status", "") and "Off" in ui.text())
+    w.check("Slack starts off and makes no connection", not slack.calls and not w.host.call("interface_status")["enabled"],
+            observed={"off": True, "requests": len(slack.calls)}, shot=True)
+
+    ui.send("Browser.grantPermissions",
+            {"origin": w.host.origin, "permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"]},
+            session=False)
+    ui.click("button", "Copy manifest")
+    w.wait("the manifest was copied", lambda: ui.find("button", "Manifest copied"))
+    default_copy = ui.evaluate("navigator.clipboard.readText()", await_promise=True)
+    default = json.loads(default_copy)
+    ui.click("button", "Try the other manifest")
+    ui.click("button", "Copy manifest")
+    w.wait("the other manifest was copied", lambda: ui.find("button", "Manifest copied"))
+    fallback = json.loads(ui.evaluate("navigator.clipboard.readText()", await_promise=True))
+    ui.click("button", "Use the default manifest")
+    common = all(manifest["settings"]["socket_mode_enabled"] and
+                 manifest["settings"]["interactivity"]["is_enabled"] and
+                 manifest["settings"]["event_subscriptions"]["bot_events"] == ["message.im"] and
+                 manifest["features"]["app_home"]["messages_tab_enabled"] and
+                 not manifest["features"]["app_home"]["messages_tab_read_only_enabled"]
+                 for manifest in (default, fallback))
+    w.check("the default and alternate manifests can be copied", common and "agent_view" in default["features"]
+            and "agent_view" not in fallback["features"] and default_copy == (ROOT / "src/lib/slack/agent.json").read_text(),
+            observed={"socketMode": common, "default": "agent_view"})
+
+    ui.fill("textbox", "Bot token", BOT)
+    ui.fill("textbox", "App token", "xapp-verify-wrong")
+    ui.click("button", "Connect")
+    w.wait("Slack's refusal appears", lambda: "Slack refused the app token" in ui.text())
+    w.check("a refused token leaves Slack off", not w.host.call("interface_status")["enabled"] and not slack.greeted.is_set(),
+            observed={"staysOff": True})
+    ui.fill("textbox", "App token", APP)
+    ui.click("button", "Connect")
+    def shown_code() -> str | None:
+        status = w.host.call("interface_status")
+        code = status["pairingCode"] if status["connected"] else None
+        return code if code and re.fullmatch(r"[0-9]{6}", code) and code in ui.text() else None
+
+    first_code = w.wait("a connected app shows a six-digit pairing code", shown_code)
+    w.secrets.append(first_code)
+    ui.click("button", "New pairing code")
+    code = w.wait("the pane replaces the code", lambda: current if (current := shown_code()) != first_code else None)
+    w.secrets.append(code)
+    slack.pair(code)
+    w.wait("the pane shows the paired Slack user", lambda: f"Paired as {USER}" in ui.text() and "pair" in slack.acks)
+    settings = json.dumps(w.host.call("get_settings"))
+    status = w.host.call("interface_status")
+    incident = json.dumps(w.events) + settings + w.host.log_text() + ui.text()
+    w.check("pairing names the Slack user and keeps both tokens write-only",
+            status["pairedAs"]["user"] == USER and not status["pairingCode"] and all(token not in incident for token in (BOT, APP)),
+            observed={"user": USER, "writeOnly": True}, shot=True)
+
+    ui.click("button", "Disconnect")
+    w.wait("the connection form returns", lambda: ui.find("button", "Connect"))
+    saved = (w.host.root / "config/config.json").read_text()
+    w.check("Disconnect removes the tokens and returns the pane to off",
+            not w.host.call("interface_status")["enabled"] and all(token not in saved for token in (BOT, APP)),
+            observed={"off": True, "tokensRemoved": True}, shot=True)
+    no_unscripted(w)
+
+
 SCENARIOS: dict[str, Scenario] = {
+    "interfaces": Scenario(scenario_interfaces, "Connect a private Slack app from Settings, pair it by code and disconnect; "
+                           "a token Slack refuses leaves the pane off and is never saved.",
+    (
+        "Slack starts off and makes no connection",
+        "the default and alternate manifests can be copied",
+        "a refused token leaves Slack off",
+        "pairing names the Slack user and keeps both tokens write-only",
+        "Disconnect removes the tokens and returns the pane to off",
+        "every model call was one the scenario scripted",
+    )),
+
     "calm": Scenario(scenario_calm, "On a fresh workspace with its default agents and one question waiting, at "
                      "1280x800, the top bar, the sidebar header and the bottom-left corner stay within three, three "
                      "and two things to click, the sidebar says once that a question waits and no hint line sits "
@@ -5006,7 +5093,7 @@ SCENARIOS: dict[str, Scenario] = {
         "every model call was one the scenario scripted",
     )),
     "settings": Scenario(scenario_settings, "A person opens Settings from the gear as a page in the window, with the "
-                         "roster kept and a back control, and its thirteen sections listed without scrolling at "
+                         "roster kept and a back control, and its fourteen sections listed without scrolling at "
                          "1280 by 820 and 900 by 700; a section scrolls on its own with Save kept on screen, Escape, "
                          "the back control and Command-comma each return to where it was opened with the focus back, "
                          "the command menu opens every section straight to itself, and New agent, New group and a "
@@ -5015,7 +5102,7 @@ SCENARIOS: dict[str, Scenario] = {
                          "notice and the unreachable host banner showing.",
     (
         "the gear opens Settings as a full-width page with a back control, and no dialog",
-        "at 1280x820 and 900x700 the section list shows all thirteen sections without scrolling",
+        "at 1280x820 and 900x700 the section list shows all fourteen sections without scrolling",
         "a long section scrolls on its own, and the section list stays where it was",
         "with an unsaved change, Save stays on screen after scrolling to the end of a section",
         "Escape, the back control and Command-comma each return to where Settings was opened, with the focus where it was",
@@ -5024,7 +5111,7 @@ SCENARIOS: dict[str, Scenario] = {
         "New agent, New group and a group's settings fit a 900x700 window with their actions on screen",
         "the selected section has a fill of its own against the page and keeps its heavier weight",
         "with the no-key banner, then the host update notice, then the unreachable host banner showing, "
-        "the section list still shows all thirteen sections without scrolling at 1280x820 and 900x700",
+        "the section list still shows all fourteen sections without scrolling at 1280x820 and 900x700",
         "every model call was one the scenario scripted",
     )),
     "tabs": Scenario(scenario_tabs, "A person opens Settings from the keyboard, reaches the tab list in one Tab, "

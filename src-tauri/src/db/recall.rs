@@ -417,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_and_restart_keep_unfinished_vector_work() {
+    fn upgrading_from_interfaces_and_restarting_keep_unfinished_vector_work() {
         let (dir, store) = store();
         let anna = hired(&store, "Anna", None);
         let first = told(&store, anna, "The spare battery is in the garage.", "Noted.");
@@ -426,10 +426,20 @@ mod tests {
         conn.execute_batch(
             "DROP TRIGGER recall_vector_queued; DROP TRIGGER recall_vector_forgotten;
              DROP TABLE recall_vectors; DROP TABLE recall_vector_jobs;
-             DROP TABLE recall_vector_backfill; PRAGMA user_version=82;",
+             DROP TABLE recall_vector_backfill; PRAGMA user_version=83;
+             INSERT INTO interface_links VALUES ('slack', 'channel', 'channel-id');
+             INSERT INTO operator_feed (key, kind, body, created_at)
+             VALUES ('notice', 'thread_notice', '{}', 1);",
         )
         .unwrap();
-        super::super::migrations::run(&mut conn).unwrap();
+        assert_eq!(super::super::migrations::run(&mut conn).unwrap(), 84);
+        let links: String = conn
+            .query_row("SELECT value FROM interface_links WHERE scope='slack'", [], |r| r.get(0))
+            .unwrap();
+        let notice: String = conn
+            .query_row("SELECT body FROM operator_feed WHERE key='notice'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((links.as_str(), notice.as_str()), ("channel-id", "{}"));
         drop(conn);
 
         let packed = [1_u8; 384];

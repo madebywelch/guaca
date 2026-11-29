@@ -34,6 +34,7 @@ use crate::domain::search::{
 use crate::domain::signin::{Signin, Surface};
 use crate::domain::usage::{Tokens, UsageEntry};
 use crate::domain::worknote::{Appended, WorkingNote, KEPT};
+use crate::operator::{Answered, Ask, SendKey};
 use crate::runtime::guard::GuardSnapshot;
 use crate::secrets::Secret;
 
@@ -1453,6 +1454,26 @@ impl Store {
         summary: &str,
         detail: &[DetailField],
     ) -> Result<Approval, StoreError> {
+        self.create_approval_in(
+            agent,
+            group,
+            run,
+            request,
+            summary,
+            (detail, crate::runtime::APPROVAL_WINDOW),
+        )
+    }
+
+    pub(crate) fn create_approval_in(
+        &self,
+        agent: AgentId,
+        group: GroupId,
+        run: RunId,
+        request: Request,
+        summary: &str,
+        details: (&[DetailField], std::time::Duration),
+    ) -> Result<Approval, StoreError> {
+        let (detail, window) = details;
         let mut conn = self.conn()?;
         let options = match &request {
             Request::Question { options } => {
@@ -1499,6 +1520,7 @@ impl Store {
             &outbox::for_request(approval.id, question, agent, group, run, &name),
             approval.created_at,
         )?;
+        super::operator::opened(&tx, Ask::approval(&approval.clone().lapsing_after(window)))?;
         tx.commit()?;
         self.wake_outbox();
 
@@ -1523,32 +1545,46 @@ impl Store {
         id: ApprovalId,
         state: ApprovalState,
     ) -> Result<Approval, StoreError> {
-        self.settle_approval_with(id, state, None)
+        self.settle_approval_with(id, state, None, None)
     }
 
     pub fn answer_approval(&self, id: ApprovalId, answer: &str) -> Result<Approval, StoreError> {
-        self.settle_approval_with(id, ApprovalState::Answered, Some(answer))
+        self.settle_approval_with(id, ApprovalState::Answered, Some(answer), None)
     }
 
-    fn settle_approval_with(
+    pub(crate) fn settle_approval_with(
         &self,
         id: ApprovalId,
         state: ApprovalState,
         answer: Option<&str>,
+        deadline: Option<i64>,
     ) -> Result<Approval, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_ms();
         let changed = tx.execute(
             "UPDATE approvals SET state=?2, decided_at=?3, answer=?4
-              WHERE id=?1 AND state='pending'",
-            params![id.to_string(), state.as_str(), now_ms(), answer],
+              WHERE id=?1 AND state='pending' AND (?5 IS NULL OR ?3<?5)",
+            params![id.to_string(), state.as_str(), now, answer, deadline],
         )?;
         if changed > 0 {
             super::outbox::withdraw_ref(&tx, &id.to_string())?;
+            let resolution = if state == ApprovalState::Expired {
+                Answered::Lapsed
+            } else {
+                Answered::AlreadyAnswered
+            };
+            super::operator::closed(&tx, &id.to_string(), resolution)?;
         }
         tx.commit()?;
         if changed == 0 {
             return match self.get_approval(id)? {
+                Some(existing)
+                    if existing.state == ApprovalState::Pending
+                        && deadline.is_some_and(|until| until <= now) =>
+                {
+                    Err(StoreError::ApprovalSettled { state: ApprovalState::Expired })
+                }
                 Some(existing) => Err(StoreError::ApprovalSettled { state: existing.state }),
                 None => Err(StoreError::ApprovalNotFound(id)),
             };
@@ -1682,6 +1718,7 @@ impl Store {
               WHERE status='pending' AND ref_id IN (SELECT id FROM approvals WHERE state='pending')",
             params![outbox::Why::Answered.as_str()],
         )?;
+        super::operator::expire_open_asks(&tx)?;
         let expired = tx.execute(
             "UPDATE approvals SET state='expired', decided_at=?1 WHERE state='pending'",
             params![now_ms()],
@@ -3062,8 +3099,15 @@ impl Store {
     }
 
     pub fn append(&self, envelope: &Envelope) -> Result<(), StoreError> {
-        let conn = self.conn()?;
-        Self::insert_message(&conn, envelope)
+        let mut conn = self.conn()?;
+        if !matches!((envelope.from, envelope.to), (Participant::Agent { .. }, Participant::Human))
+        {
+            return Self::insert_message(&conn, envelope);
+        }
+        let tx = conn.transaction()?;
+        Self::insert_message(&tx, envelope)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub(super) fn insert_message(
@@ -3095,6 +3139,7 @@ impl Store {
                 envelope.created_at,
             ],
         )?;
+        super::operator::reply(conn, envelope)?;
         Ok(())
     }
 
@@ -3117,28 +3162,22 @@ impl Store {
         envelope: &Envelope,
         accepting: bool,
     ) -> Result<(MessageId, RunId, bool), StoreError> {
-        self.claim_send(key, fingerprint, envelope, accepting, None)
+        self.claim_operator_send_in(
+            SendKey { key, fingerprint, conversation: None },
+            envelope,
+            accepting,
+            None,
+        )
     }
 
-    pub fn claim_operator_send_put_down(
+    pub(crate) fn claim_operator_send_in(
         &self,
-        key: &str,
-        fingerprint: &str,
-        envelope: &Envelope,
-        steps: u32,
-        snapshot: &GuardSnapshot,
-    ) -> Result<(MessageId, RunId, bool), StoreError> {
-        self.claim_send(key, fingerprint, envelope, true, Some((steps, snapshot)))
-    }
-
-    fn claim_send(
-        &self,
-        key: &str,
-        fingerprint: &str,
+        claim: SendKey<'_>,
         envelope: &Envelope,
         accepting: bool,
         put_down: Option<(u32, &GuardSnapshot)>,
     ) -> Result<(MessageId, RunId, bool), StoreError> {
+        let SendKey { key, fingerprint, conversation } = claim;
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let existing: Option<(String, String, String)> = tx
@@ -3174,6 +3213,9 @@ impl Store {
             "INSERT INTO operator_sends (key,fingerprint,message_id,run_id) VALUES (?1,?2,?3,?4)",
             params![key, fingerprint, envelope.id.to_string(), envelope.run_id.to_string()],
         )?;
+        if let Some(conversation) = conversation {
+            super::operator::route(&tx, envelope.run_id, conversation)?;
+        }
         if let Some((steps, snapshot)) = put_down {
             tx.execute(
                 "INSERT INTO put_down (message_id,records,absorbed) VALUES (?1,'[]','[]')",
@@ -3234,6 +3276,18 @@ impl Store {
                 tracing::error!(%err, %run, "could not record what a run ended in");
                 None
             });
+        if let Some(outcome) = outcome.as_ref().filter(|outcome| {
+            matches!(
+                outcome.status,
+                crate::domain::outcome::Status::Failed
+                    | crate::domain::outcome::Status::Interrupted
+            )
+        }) {
+            let name = super::outbox::name_of(&tx, outcome.agent_id)?.unwrap_or_default();
+            if let Some(draft) = outbox::for_outcome(outcome, &name) {
+                super::operator::thread_notice(&tx, &draft, None)?;
+            }
+        }
         let filed = outcome.is_some()
             && super::recall::file(&tx, run).unwrap_or_else(|err| {
                 tracing::error!(%err, %run, "could not file what the operator said for recall");
@@ -3763,7 +3817,10 @@ fn announce_escalation(
 ) -> Result<(), StoreError> {
     let name = super::outbox::name_of(tx, agent)?.unwrap_or_default();
     let day = crate::domain::local(at).map(|at| at.date_naive().to_string()).unwrap_or_default();
-    super::outbox::enqueue(tx, &outbox::for_escalation(id, agent, group, run, &name, &day), at)?;
+    let draft = outbox::for_escalation(id, agent, group, run, &name, &day);
+    if super::outbox::enqueue(tx, &draft, at)? {
+        super::operator::thread_notice(tx, &draft, None)?;
+    }
     Ok(())
 }
 
@@ -4537,7 +4594,7 @@ mod tests {
         let worker = f.store.create_agent(&draft("Worker")).unwrap();
         let mut conn = f.store.conn().unwrap();
         conn.execute_batch(
-            "DROP TABLE recall_vectors; DROP TABLE recall_vector_jobs; DROP TABLE recall_vector_backfill; DROP TABLE recall_index; DROP TABLE recall_cards; ALTER TABLE agents DROP COLUMN reads_web; DROP TABLE onboarding_hire_agents; ALTER TABLE onboarding_hires ADD COLUMN agent_id TEXT; PRAGMA user_version=79;",
+            "DROP TABLE interface_links; DROP TABLE operator_feed; DROP TRIGGER recall_vector_queued; DROP TRIGGER recall_vector_forgotten; DROP TABLE recall_vectors; DROP TABLE recall_vector_jobs; DROP TABLE recall_vector_backfill; DROP TABLE recall_index; DROP TABLE recall_cards; ALTER TABLE agents DROP COLUMN reads_web; DROP TABLE onboarding_hire_agents; ALTER TABLE onboarding_hires ADD COLUMN agent_id TEXT; PRAGMA user_version=79;",
         )
         .unwrap();
         conn.execute(
@@ -4835,7 +4892,7 @@ mod tests {
         f.store.discard_agent(discarded.id, 1_000).unwrap();
         f.store.create_connector(&key_for(mine.group_id, "TOKEN", "private-token")).unwrap();
         let mut conn = f.store.conn().unwrap();
-        conn.execute_batch("DROP TABLE recall_vectors; DROP TABLE recall_vector_jobs; DROP TABLE recall_vector_backfill; DROP TABLE recall_index; DROP TABLE recall_cards; ALTER TABLE agents DROP COLUMN reads_web; DROP TABLE onboarding_hire_agents; ALTER TABLE onboarding_hires ADD COLUMN agent_id TEXT; ALTER TABLE agents DROP COLUMN tidied_through; ALTER TABLE agents DROP COLUMN last_tidy_at; ALTER TABLE groups DROP COLUMN tidy_since; ALTER TABLE groups DROP COLUMN tidy_hour; ALTER TABLE usage DROP COLUMN cached; ALTER TABLE pending_runs DROP COLUMN started_at; DROP TABLE permission_grants; ALTER TABLE decisions DROP COLUMN origin_ref; ALTER TABLE decisions DROP COLUMN origin; DROP TABLE outbox; DROP TABLE outcomes; ALTER TABLE decisions DROP COLUMN filed_run; DROP TABLE onboarding_hires; DROP TABLE operator_sends; DROP TRIGGER routine_delete_history; DROP TABLE routine_occurrences; ALTER TABLE plugins DROP COLUMN grant_generation; DROP TABLE pending_sandbox_resume; DROP TABLE resource_ledger; DROP TABLE workspace_identity; DROP TABLE approval_policies; ALTER TABLE groups DROP COLUMN rail_order; DROP TABLE put_down_runs; DROP TABLE put_down; DROP TABLE connector_agents; ALTER TABLE agents DROP COLUMN reasoning_effort; ALTER TABLE groups DROP COLUMN reasoning_effort; ALTER TABLE agents DROP COLUMN runs_errands; DROP TABLE artifact_history; DROP TABLE artifacts; ALTER TABLE agents ADD COLUMN repository_id TEXT; CREATE TABLE repositories (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, harness TEXT NOT NULL DEFAULT 'pi', gate TEXT NOT NULL DEFAULT 'open'); PRAGMA user_version=51;").unwrap();
+        conn.execute_batch("DROP TABLE interface_links; DROP TABLE operator_feed; DROP TRIGGER recall_vector_queued; DROP TRIGGER recall_vector_forgotten; DROP TABLE recall_vectors; DROP TABLE recall_vector_jobs; DROP TABLE recall_vector_backfill; DROP TABLE recall_index; DROP TABLE recall_cards; ALTER TABLE agents DROP COLUMN reads_web; DROP TABLE onboarding_hire_agents; ALTER TABLE onboarding_hires ADD COLUMN agent_id TEXT; ALTER TABLE agents DROP COLUMN tidied_through; ALTER TABLE agents DROP COLUMN last_tidy_at; ALTER TABLE groups DROP COLUMN tidy_since; ALTER TABLE groups DROP COLUMN tidy_hour; ALTER TABLE usage DROP COLUMN cached; ALTER TABLE pending_runs DROP COLUMN started_at; DROP TABLE permission_grants; ALTER TABLE decisions DROP COLUMN origin_ref; ALTER TABLE decisions DROP COLUMN origin; DROP TABLE outbox; DROP TABLE outcomes; ALTER TABLE decisions DROP COLUMN filed_run; DROP TABLE onboarding_hires; DROP TABLE operator_sends; DROP TRIGGER routine_delete_history; DROP TABLE routine_occurrences; ALTER TABLE plugins DROP COLUMN grant_generation; DROP TABLE pending_sandbox_resume; DROP TABLE resource_ledger; DROP TABLE workspace_identity; DROP TABLE approval_policies; ALTER TABLE groups DROP COLUMN rail_order; DROP TABLE put_down_runs; DROP TABLE put_down; DROP TABLE connector_agents; ALTER TABLE agents DROP COLUMN reasoning_effort; ALTER TABLE groups DROP COLUMN reasoning_effort; ALTER TABLE agents DROP COLUMN runs_errands; DROP TABLE artifact_history; DROP TABLE artifacts; ALTER TABLE agents ADD COLUMN repository_id TEXT; CREATE TABLE repositories (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, harness TEXT NOT NULL DEFAULT 'pi', gate TEXT NOT NULL DEFAULT 'open'); PRAGMA user_version=51;").unwrap();
         migrations::run(&mut conn).unwrap();
         drop(conn);
         assert_eq!(f.store.connector_env(mine.id).unwrap().get("TOKEN").unwrap(), "private-token");

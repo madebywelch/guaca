@@ -1,6 +1,7 @@
 mod artifacts;
 mod decisions;
 pub mod migrations;
+pub(crate) mod operator;
 mod outbox;
 mod outcomes;
 mod policy;

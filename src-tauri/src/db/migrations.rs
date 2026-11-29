@@ -2215,6 +2215,25 @@ END;
     (
         83,
         r#"
+CREATE TABLE operator_feed (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    key        TEXT    NOT NULL UNIQUE,
+    kind       TEXT    NOT NULL,
+    body       TEXT    NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX operator_feed_age ON operator_feed (created_at);
+CREATE TABLE interface_links (
+    scope TEXT NOT NULL,
+    key   TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (scope, key)
+) WITHOUT ROWID;
+"#,
+    ),
+    (
+        84,
+        r#"
 CREATE VIRTUAL TABLE recall_vectors USING vec0(
     card_id INTEGER PRIMARY KEY,
     group_id TEXT PARTITION KEY,
@@ -2413,7 +2432,8 @@ mod tests {
         (80, "cfb92921daf974ffd88d8415551947ce65b6214fb8d895b9add4c29de403e54b"),
         (81, "5f81ca2cec639d751bad5b3560098720f54b3affaa3930930997b9898b1a64a9"),
         (82, "f538e384fc6162efc5c5b20dde3d4afd75fd0c2053f99b61973f802c52e10913"),
-        (83, "e49d9732e022a44b702f6d2d153e39491ebc73fd746920087425a09799db3c5e"),
+        (83, "bec11d4911a8a7da45ebed554f1d0bb831923dc5fb62bbf1f585fc38d5d15c56"),
+        (84, "e49d9732e022a44b702f6d2d153e39491ebc73fd746920087425a09799db3c5e"),
     ];
 
     fn memory() -> Connection {

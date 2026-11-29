@@ -187,6 +187,55 @@ operations on the client machine. No Tauri wrapper holds `AppState`.
 The contract suite compares frontend calls to both lists and prevents runtime
 construction from returning to desktop startup.
 
+## The operator contract and Slack
+
+The operator is the person the agents answer to. An ask is a question or
+permission waiting for that person. Adapters in this host use the Rust
+contract in `src-tauri/src/operator.rs`. The state read returns
+`operatorApi: 1`, groups, agents and their status, open asks, unseen results,
+and a feed cursor. The saved wire shapes are checked by Rust and TypeScript.
+[Operator API fixture](../src/lib/mirrors/operator.json)
+
+The four commands take a key supplied by the caller. `say` takes an agent,
+text, and an opaque conversation ID and returns the message and run IDs.
+`answer` takes an ask ID, the `updatedAt` the operator saw, and a choice
+index or text. An ask that has been answered, expired, or changed has its
+own result. A decision's answer can name the conversation for subsequent
+work. `stop` names a run and `seen` names the results the operator has read.
+A command's effect does not depend on returning a response to a button.
+
+Read the numbered feed after the last applied sequence. Each entry carries a
+stable ID. A reply contains the complete text and the agent's identity. Ask
+entries open, update or close an ask. Notification entries carry facts from
+the outbox or urgent news in a specific conversation. The message, ask,
+and notification entries commit with the records they describe. The host
+keeps seven days of feed entries. An expired cursor requires another state
+read and the new cursor. Consumers may ignore kinds they do not recognize.
+
+### Connect a Slack app
+
+Open **Settings → Interfaces** and follow the Slack setup steps. Slack is off
+until you connect your own app. The default manifest uses Slack's Agent
+messaging experience. **Try the other manifest** offers a version with the
+plain Messages tab. A workspace can require an administrator to approve the
+installation. [Slack's messaging experience](https://docs.slack.dev/changelog/2026/06/30/agent-messages-tab/)
+
+The host uses Slack Socket Mode, so a Mac or a managed host can connect over
+outbound HTTPS and WebSocket connections. Pair by sending the six-digit code
+in a direct message to the Slack app. The code expires in ten minutes and
+works once. Guaca saves the paired workspace, member and direct message
+alongside the two tokens in the host settings file, where it keeps the model
+key. Disconnect removes the tokens and closes the connection. Slack stores
+the answers agents send there.
+
+Start a message with an agent's name and a colon or choose an agent using the
+buttons. Continue in the same Slack thread. Questions can also take a typed
+reply in their thread. Permission questions have Allow and Deny buttons.
+Slack receives requested replies there and uses the same outbox decision as
+Guaca for other notifications. Finished work away from Guaca is gathered for
+ten minutes. The adapter checks recent messages after reconnecting and keeps a
+record of messages it sent. [What interrupts the operator](ATTENTION.md#what-interrupts-the-operator)
+
 ## Opening a workspace is one act
 
 `boot.rs` opens the database, expires stale approvals, loads settings and
@@ -1177,10 +1226,14 @@ The machine starts as root only to give the volume to `guaca`, then runs
 and the image runs as an unprivileged user.
 
 **Updates.** There is no Docker socket on Fly, so `guaca-updater` cannot run
-there. `update` stops the machine (the host puts its work down), snapshots the
-volume, replaces the image by digest, starts the machine again (Fly leaves a
-stopped machine stopped when its config changes) and waits for `/health` to
-report the new build. `--force` does all of that for the image already running.
+there. `update` cordons the machine so Fly Proxy cannot wake it on a request,
+then stops it (the host puts its work down) and snapshots the volume. It checks
+that the machine is still stopped before replacing the image by digest. If
+the old image has started again, the update stops there and leaves it running.
+After starting the new image, `update` turns routing back on and waits for
+`/health` to report the new build. If the update exits early or is interrupted
+by a signal it can catch, it turns routing back on. `status` gives the recovery
+command if wake-ups are still off. `--force` also updates to the image already running.
 If the new build does not answer, the workspace the new build left is kept, the snapshot
 is restored into a new volume, and the previous image runs on that copy: an
 older build never runs on a volume a newer one may have migrated, which

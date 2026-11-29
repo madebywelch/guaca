@@ -1,0 +1,172 @@
+{
+  "state": {
+    "operatorApi": 1,
+    "groups": [
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "name": "Home"
+      }
+    ],
+    "agents": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "groupId": "00000000-0000-4000-8000-000000000002",
+        "name": "Pip",
+        "status": "waiting"
+      }
+    ],
+    "asks": [
+      {
+        "id": "00000000-0000-4000-8000-000000000005",
+        "kind": "question",
+        "agentId": "00000000-0000-4000-8000-000000000001",
+        "runId": "00000000-0000-4000-8000-000000000003",
+        "conversationId": "desk/one",
+        "text": "Which size?",
+        "context": [
+          "For the print"
+        ],
+        "choices": [
+          "Small",
+          "Large"
+        ],
+        "deadline": 601000,
+        "updatedAt": 1000
+      }
+    ],
+    "unseenResults": [
+      {
+        "runId": "00000000-0000-4000-8000-000000000003",
+        "agentId": "00000000-0000-4000-8000-000000000001",
+        "status": "done",
+        "headline": "Here it is.",
+        "finishedAt": 1100
+      }
+    ],
+    "cursor": 4
+  },
+  "say": {
+    "key": "one",
+    "agentId": "00000000-0000-4000-8000-000000000001",
+    "conversationId": "desk/one",
+    "text": "Print one copy."
+  },
+  "said": {
+    "messageId": "00000000-0000-4000-8000-000000000004",
+    "runId": "00000000-0000-4000-8000-000000000003"
+  },
+  "answer": {
+    "key": "two",
+    "askId": "00000000-0000-4000-8000-000000000005",
+    "updatedAt": 1000,
+    "conversationId": "desk/one",
+    "response": {
+      "kind": "choice",
+      "index": 0
+    }
+  },
+  "answerText": {
+    "key": "three",
+    "askId": "00000000-0000-4000-8000-000000000005",
+    "updatedAt": 1000,
+    "conversationId": null,
+    "response": {
+      "kind": "text",
+      "text": "Small please."
+    }
+  },
+  "stop": {
+    "key": "four",
+    "runId": "00000000-0000-4000-8000-000000000003"
+  },
+  "seen": {
+    "key": "five",
+    "runIds": [
+      "00000000-0000-4000-8000-000000000003"
+    ]
+  },
+  "feed": {
+    "status": "events",
+    "events": [
+      {
+        "seq": 1,
+        "id": "ask:1",
+        "kind": "ask",
+        "change": {
+          "status": "opened",
+          "ask": {
+            "id": "00000000-0000-4000-8000-000000000005",
+            "kind": "question",
+            "agentId": "00000000-0000-4000-8000-000000000001",
+            "runId": "00000000-0000-4000-8000-000000000003",
+            "conversationId": "desk/one",
+            "text": "Which size?",
+            "context": [
+              "For the print"
+            ],
+            "choices": [
+              "Small",
+              "Large"
+            ],
+            "deadline": 601000,
+            "updatedAt": 1000
+          }
+        }
+      },
+      {
+        "seq": 2,
+        "id": "asked:1",
+        "kind": "ask",
+        "change": {
+          "status": "closed",
+          "askId": "00000000-0000-4000-8000-000000000005",
+          "resolution": "alreadyAnswered"
+        }
+      },
+      {
+        "seq": 3,
+        "id": "reply:1",
+        "kind": "reply",
+        "agentId": "00000000-0000-4000-8000-000000000001",
+        "agentName": "Pip",
+        "runId": "00000000-0000-4000-8000-000000000003",
+        "conversationId": "desk/one",
+        "cause": "00000000-0000-4000-8000-000000000004",
+        "text": "Here it is.",
+        "hasFiles": false
+      },
+      {
+        "seq": 4,
+        "id": "notify:1",
+        "kind": "notify",
+        "items": [
+          {
+            "kind": "finished",
+            "runId": "00000000-0000-4000-8000-000000000003",
+            "askId": null,
+            "conversationId": null,
+            "title": "Pip",
+            "text": "Here it is."
+          }
+        ],
+        "link": null,
+        "inConversation": false
+      }
+    ],
+    "cursor": 4
+  },
+  "expired": {
+    "status": "expired",
+    "cursor": 4
+  },
+  "answers": [
+    "accepted",
+    "alreadyAnswered",
+    "lapsed",
+    "changed"
+  ],
+  "stopped": true,
+  "markedSeen": [
+    "00000000-0000-4000-8000-000000000003"
+  ]
+}
