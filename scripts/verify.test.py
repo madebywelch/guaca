@@ -58,6 +58,8 @@ class Rendering(Browser):
         return self.lands
 
     def send(self, method: str, params: dict | None = None, session: bool = True, timeout: float = 30) -> dict:
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "element"}}
         self.sent.append((method, (params or {}).get("type", "")))
         return {}
 
@@ -118,13 +120,34 @@ class Pipe(unittest.TestCase):
                      timeout: float = 30) -> dict:
                 if method == "DOM.getContentQuads":
                     return {"quads": [self.boxes.pop(0) if len(self.boxes) > 1 else self.boxes[0]]}
-                self.sent.append((method, (params or {}).get("y", "")))
-                return {}
+                if method == "Input.dispatchMouseEvent":
+                    self.sent.append((method, (params or {}).get("y", "")))
+                    return {}
+                return super().send(method, params, session, timeout)
 
         page = Rising(appears_after=0)
         page._center = lambda node: Browser._center(page, node)
         page.click("button", "Deny")
         self.assertEqual({y for method, y in page.sent if method == "Input.dispatchMouseEvent"}, {5.0})
+
+    def test_a_click_waits_for_animations_before_sampling_the_box(self) -> None:
+        class Animating(Rendering):
+            animation_finished = False
+            sampled_while_animating = False
+
+            def send(self, method: str, params: dict | None = None, session: bool = True,
+                     timeout: float = 30) -> dict:
+                if method == "Runtime.callFunctionOn":
+                    self.animation_finished = True
+                if method == "DOM.getContentQuads":
+                    self.sampled_while_animating |= not self.animation_finished
+                    return {"quads": [[0, 0, 10, 0, 10, 10, 0, 10]]}
+                return super().send(method, params, session, timeout)
+
+        page = Animating(appears_after=0)
+        page._center = lambda node: Browser._center(page, node)
+        page.click("button", "Deny")
+        self.assertFalse(page.sampled_while_animating)
 
     def test_a_press_waits_for_a_face_still_sliding_into_place_and_clicks_where_it_stops(self) -> None:
         class Sliding(Rendering):
@@ -135,8 +158,10 @@ class Pipe(unittest.TestCase):
                      timeout: float = 30) -> dict:
                 if method == "DOM.getContentQuads":
                     return {"quads": [self.boxes.pop(0) if len(self.boxes) > 1 else self.boxes[0]]}
-                self.sent.append((method, (params or {}).get("x", "")))
-                return {}
+                if method == "Input.dispatchMouseEvent":
+                    self.sent.append((method, (params or {}).get("x", "")))
+                    return {}
+                return super().send(method, params, session, timeout)
 
         page = Sliding(appears_after=0)
         page._center = lambda node: Browser._center(page, node)
@@ -153,8 +178,7 @@ class Pipe(unittest.TestCase):
                     self.frame += 1
                     x = self.frame % 2 * 26
                     return {"quads": [[x, 0, x + 10, 0, x + 10, 10, x, 10]]}
-                self.sent.append((method, ""))
-                return {}
+                return super().send(method, params, session, timeout)
 
         page = Shaking(appears_after=0)
         page._center = lambda node: Browser._center(page, node)
@@ -171,8 +195,7 @@ class Pipe(unittest.TestCase):
                      timeout: float = 30) -> dict:
                 if method == "DOM.getContentQuads":
                     return {"quads": []}
-                self.sent.append((method, ""))
-                return {}
+                return super().send(method, params, session, timeout)
 
         page = Removed(appears_after=0)
         page._center = lambda node: Browser._center(page, node)
@@ -338,6 +361,18 @@ class Updating(unittest.TestCase):
             self.assertEqual(self.ask(updater.path, {"ask": "update", "version": "1"}), b"")
             self.assertEqual(len(updater.updates()), 1)
             updater.stop()
+
+    def test_a_world_with_long_scratch_paths_can_bind_and_remove_its_updater_socket(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with mock.patch("e2e.world.SCRATCH", root / ("long" * 32)):
+                world = World("update", 1, root / "evidence", updater=True)
+            try:
+                path = world.updater.path
+                self.assertEqual(self.ask(path, {"ask": "status"}), b"")
+            finally:
+                world.close()
+            self.assertFalse(path.parent.exists())
 
 
 class Leaving(unittest.TestCase):

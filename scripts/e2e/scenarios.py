@@ -548,11 +548,14 @@ def look_world(w: World) -> None:
 
 def look_surface(w: World, surface: str) -> None:
     ui = w.ui
+    previous_load = ui.evaluate("performance.timeOrigin")
     ui.evaluate("localStorage.setItem('guac.prefs', JSON.stringify({...JSON.parse("
                 "localStorage.getItem('guac.prefs') || '{}'), surface: '%s', look: 2})); location.reload()"
                 % surface)
-    w.wait(f"the page comes back {surface}", lambda: ui.evaluate(
-        "document.documentElement.dataset.surface") == surface and ui.find("button", "App settings"))
+    w.wait(f"the {surface} workspace reloads and catches up with its host", lambda: ui.evaluate(
+        f"performance.timeOrigin !== {previous_load} && "
+        f"document.documentElement.dataset.surface === {json.dumps(surface)} && "
+        "document.querySelector('.app:not([data-link=down])') !== null") and ui.find("button", "App settings"))
     ui.viewport(*look.FRAME)
 
 
@@ -736,6 +739,12 @@ def bars_hold(w: World, surface: str) -> tuple[list[str], dict[str, dict]]:
         look_surface(w, surface)
         for screen in LOOK_SCREENS:
             show(w, screen)
+            if screen == "the Groups sheet":
+                w.wait("the Groups sheet wordmark appears", lambda: ui.evaluate(
+                    "!!document.querySelector('.sheet .brand[data-named]')"))
+                w.wait("the Groups sheet wordmark folds away", lambda: ui.evaluate(
+                    "document.querySelector('.sheet .brand:not([data-named]) .brand__name')"
+                    "?.getBoundingClientRect().width === 0"))
             laid.setdefault(screen, {})[mode] = laid_out(w, screen)
             w.capture(f"{screen} in {surface}, {mode} scroll bars")
             dismiss(w)
@@ -762,13 +771,14 @@ def scenario_scrollbars(w: World) -> None:
     look_world(w)
     w.wait("the first answer is marked seen", lambda: w.host.scalar(
         "SELECT count(*) FROM outcomes WHERE seen_at IS NULL") == 0)
+    ui = w.ui
+    ui.clock(ui.evaluate("Date.now()"), frozen=True)
     faults, observed = bars_hold(w, "light")
     w.check("every screen in light lays out the same with classic scroll bars as with overlay ones",
             not faults, observed=observed, detail=faults or None, shot=False, stop=False)
     faults, observed = bars_hold(w, "dark")
     w.check("every screen in dark lays out the same with classic scroll bars as with overlay ones",
             not faults, observed=observed, detail=faults or None, shot=False, stop=False)
-    ui = w.ui
     ui.scrollbars(True)
     show(w, "Settings")
     ui.evaluate("""{
@@ -781,7 +791,8 @@ def scenario_scrollbars(w: World) -> None:
         ui.evaluate(f"""document.querySelectorAll('.settings__nav, .settings__pane')
           .forEach(node => node.style.scrollbarWidth = '{width}')""")
         laid_out(w, "the Settings controls")
-        measured.append(ui.evaluate(look.SETTINGS_CONTROLS))
+        measured.append(w.wait("Settings adjusts its padding to the native gutter",
+                               lambda: (controls := ui.evaluate(look.SETTINGS_CONTROLS))["adjusted"] and controls))
     overlay, classic = measured
     w.check("Settings keeps the General tab and Your name field in place with a native gutter",
             overlay["gutters"] == [0, 0] and classic["gutters"] == [17, 17]
@@ -2327,6 +2338,9 @@ def scenario_answer(w: World) -> None:
             [a["state"] for a in approvals(w)] == ["answered"] and "Early" in said(w, AGENT)[-1],
             observed={"approvals": [a["state"] for a in approvals(w)], "said": said(w, AGENT)[-1]})
 
+    w.wait("the reply is shown and the composer clears its question hint",
+           lambda: "Booked:" in (text := ui.text()) and f"to answer {AGENT}" not in text
+           and ui.evaluate(look.SETTLED))
     ui.click("combobox", f"Write to {AGENT}")
     w.wait("the composer has the focus again", lambda: ui.focused() == ("combobox", f"Write to {AGENT}"))
     ui.key("Tab")

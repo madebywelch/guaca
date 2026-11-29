@@ -27,17 +27,20 @@ CLOCK = """(() => {
   if (globalThis.__verifyClock) return;
   const Real = Date;
   let shift = 0;
+  let fixed;
+  const now = () => fixed ?? Real.now() + shift;
   class Shifted extends Real {
     constructor(...args) {
-      if (args.length === 0) super(Real.now() + shift);
+      if (args.length === 0) super(now());
       else super(...args);
     }
     static now() {
-      return Real.now() + shift;
+      return now();
     }
   }
   globalThis.Date = Shifted;
-  globalThis.__verifyClock = (at) => {
+  globalThis.__verifyClock = (at, frozen) => {
+    fixed = frozen ? at : undefined;
     shift = at - Real.now();
   };
 })();"""
@@ -352,8 +355,8 @@ class Browser:
         self.send("Emulation.setDeviceMetricsOverride",
                   {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})
 
-    def clock(self, at_ms: int) -> None:
-        setting = f"{CLOCK}\nglobalThis.__verifyClock({at_ms});"
+    def clock(self, at_ms: int, *, frozen: bool = False) -> None:
+        setting = f"{CLOCK}\nglobalThis.__verifyClock({at_ms}, {json.dumps(frozen)});"
         if getattr(self, "_clock", None):
             self.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": self._clock})
         self._clock = self.send("Page.addScriptToEvaluateOnNewDocument", {"source": setting})["identifier"]
@@ -370,6 +373,25 @@ class Browser:
     def _center(self, node: dict) -> tuple[float, float]:
         backend = node["backendDOMNodeId"]
         self.send("DOM.scrollIntoViewIfNeeded", {"backendNodeId": backend})
+        target = self.send("DOM.resolveNode", {"backendNodeId": backend})["object"]
+        self.send("Runtime.callFunctionOn", {
+            "objectId": target["objectId"], "awaitPromise": True, "returnByValue": True,
+            "functionDeclaration": """async function () {
+                const moving = [];
+                for (let element = this; element; element = element.parentElement) {
+                    for (const animation of element.getAnimations()) {
+                        if ((animation.pending || animation.playState === 'running')
+                            && animation.effect.getComputedTiming().iterations !== Infinity) {
+                            moving.push(animation.finished);
+                        }
+                    }
+                }
+                if (moving.length) {
+                    await Promise.allSettled(moving);
+                    await new Promise(done => requestAnimationFrame(done));
+                }
+            }""",
+        })
         quads = self.send("DOM.getContentQuads", {"backendNodeId": backend}).get("quads") or []
         if not quads:
             raise BrowserError("the element has no box on the page; it is not visible")
