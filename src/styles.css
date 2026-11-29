@@ -2040,8 +2040,8 @@ input[type="file"]::file-selector-button {
 .msg__bubble {
   width: fit-content;
   min-width: 0;
-  max-width: calc(var(--measure-turn) + var(--column-face) + var(--space-5));
-  padding: var(--space-4) var(--space-5) var(--space-4) var(--column-face);
+  max-width: calc(var(--measure-turn) + 2 * var(--space-5));
+  padding: var(--space-4) var(--space-5);
   border-radius: var(--radius-card);
   background: var(--wash);
 }
