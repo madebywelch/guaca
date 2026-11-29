@@ -24,6 +24,7 @@ pub mod notebook;
 #[cfg(feature = "desktop")]
 pub mod notifications;
 pub mod oauth;
+pub mod operator;
 pub mod pickup;
 pub mod plugins;
 #[cfg(any(test, feature = "probe"))]

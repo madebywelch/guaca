@@ -701,7 +701,7 @@ const BURST_POLL: Duration = Duration::from_millis(25);
 
 const SIGNIN_SCAN_EVERY: Duration = Duration::from_secs(120);
 
-const APPROVAL_WINDOW: Duration = Duration::from_secs(10 * 60);
+pub(crate) const APPROVAL_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 const ENDED_BY_RESTART: &str = "The host restarted while this was waiting for the operator, so \
                                 nobody decided anything. Ask again if it still needs doing.";
@@ -2274,6 +2274,21 @@ impl Runtime {
         key: &str,
         fingerprint: &str,
     ) -> Result<(MessageId, RunId), RuntimeError> {
+        self.send_from_human_in(
+            to,
+            text,
+            files,
+            crate::operator::SendKey { key, fingerprint, conversation: None },
+        )
+    }
+
+    pub(crate) fn send_from_human_in(
+        &self,
+        to: AgentId,
+        text: &str,
+        files: Vec<Attachment>,
+        claim: crate::operator::SendKey<'_>,
+    ) -> Result<(MessageId, RunId), RuntimeError> {
         let card = self.inner.store.get_agent(to)?.ok_or(RuntimeError::UnknownAgent(to))?;
         let parts = with_files(text.trim(), files);
         let envelope = Envelope {
@@ -2294,16 +2309,13 @@ impl Runtime {
         let mut runs = self.inner.runs.lock();
         let held =
             (runs.draining && accepting).then(|| guard::RunState::new(self.limits_for(&card)));
-        let (message, run, created) = match &held {
-            Some(state) => self.inner.store.claim_operator_send_put_down(
-                key,
-                fingerprint,
-                &envelope,
-                state.steps_used(),
-                &state.snapshot(),
-            )?,
-            None => self.inner.store.claim_operator_send(key, fingerprint, &envelope, accepting)?,
-        };
+        let journal = held.as_ref().map(|state| (state.steps_used(), state.snapshot()));
+        let (message, run, created) = self.inner.store.claim_operator_send_in(
+            claim,
+            &envelope,
+            accepting,
+            journal.as_ref().map(|(steps, snapshot)| (*steps, snapshot)),
+        )?;
         if !created {
             return Ok((message, run));
         }
@@ -2496,6 +2508,15 @@ impl Runtime {
         id: ApprovalId,
         decision: Decision,
     ) -> Result<Approval, RuntimeError> {
+        self.decide_approval_before(id, decision, None)
+    }
+
+    pub(crate) fn decide_approval_before(
+        &self,
+        id: ApprovalId,
+        decision: Decision,
+        deadline: Option<i64>,
+    ) -> Result<Approval, RuntimeError> {
         let stored = self.inner.store.get_approval(id)?;
         if stored.as_ref().is_some_and(|it| it.request.action().is_none()) {
             return Err(RuntimeError::NotAVerdict);
@@ -2505,7 +2526,8 @@ impl Runtime {
             (decision, _) => decision,
         };
 
-        let approval = self.inner.store.settle_approval(id, decision.into())?;
+        let approval =
+            self.inner.store.settle_approval_with(id, decision.into(), None, deadline)?;
         if let Some(waiter) = self.inner.waiting.lock().remove(&id) {
             let _ = waiter.send(());
         }
@@ -2514,6 +2536,15 @@ impl Runtime {
     }
 
     pub fn answer_question(&self, id: ApprovalId, answer: &str) -> Result<Approval, RuntimeError> {
+        self.answer_question_before(id, answer, None)
+    }
+
+    pub(crate) fn answer_question_before(
+        &self,
+        id: ApprovalId,
+        answer: &str,
+        deadline: Option<i64>,
+    ) -> Result<Approval, RuntimeError> {
         let answer = answer.trim();
         if answer.is_empty() {
             return Err(RuntimeError::EmptyAnswer);
@@ -2522,7 +2553,12 @@ impl Runtime {
             return Err(RuntimeError::NotAQuestion);
         }
 
-        let approval = self.inner.store.answer_approval(id, answer)?;
+        let approval = self.inner.store.settle_approval_with(
+            id,
+            ApprovalState::Answered,
+            Some(answer),
+            deadline,
+        )?;
         if let Some(waiter) = self.inner.waiting.lock().remove(&id) {
             let _ = waiter.send(());
         }
@@ -2692,13 +2728,14 @@ impl Runtime {
         detail: Vec<DetailField>,
         lapse: Lapse,
     ) -> Result<Parked, String> {
-        let approval = match self.inner.store.create_approval(
+        let window = self.approval_window();
+        let approval = match self.inner.store.create_approval_in(
             card.id,
             card.group_id,
             run_id,
             request,
             &summary,
-            &detail,
+            (&detail, window),
         ) {
             Ok(approval) => approval,
             Err(err) => return Err(err.to_string()),
@@ -2739,7 +2776,6 @@ impl Runtime {
             .events
             .emit(UiEvent::ApprovalRequested { approval_id: approval.id, agent_id: card.id });
 
-        let window = Duration::from_millis(self.inner.approval_window.load(Ordering::SeqCst));
         let woken = tokio::time::timeout(window, wait).await.is_ok();
         self.inner.waiting.lock().remove(&approval.id);
         self.set_activity(card.id, Activity::Thinking);
@@ -3731,7 +3767,10 @@ impl Runtime {
                 && !next.is_tidy()
                 && !self.stopped(next.run_id)
                 && !self.inner.resuming.lock().contains_key(&next.id);
-            if !takeable {
+            if !takeable
+                || (next.run_id != run
+                    && !self.inner.store.operator_can_share_turn(run, next.run_id).unwrap_or(false))
+            {
                 intake.carry.push_front(next);
                 break;
             }

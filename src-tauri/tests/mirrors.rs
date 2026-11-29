@@ -3,7 +3,7 @@ use std::fmt::Debug;
 use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use chrono::{Local, NaiveDate, TimeZone};
@@ -23,6 +23,7 @@ use guac_lib::llm::modality::Modalities;
 use guac_lib::llm::openrouter::{LlmClient, ToolCall};
 use guac_lib::llm::tools::{self, Surfaces, ToolInvocation};
 use guac_lib::menubar::{crew_named, Crew};
+use guac_lib::operator;
 use guac_lib::runtime::events::RecordingSink;
 use guac_lib::runtime::guard::GuardLimits;
 use guac_lib::runtime::{OnDisk, Runtime};
@@ -42,6 +43,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("limits", limits),
     ("money", money),
     ("occasion-field", occasion_field),
+    ("operator", operator_shape),
     ("plain-text", plain_text),
     ("plugin-access", plugin_access),
     ("plugin-call", plugin_call),
@@ -94,6 +96,30 @@ fn every_vector_holds_in_rust() {
     for (name, check) in CHECKS {
         check(&vectors(name));
     }
+}
+
+fn operator_shape(fixture: &Value) {
+    fn wire<T: DeserializeOwned + Serialize>(value: &Value) {
+        assert_eq!(serde_json::to_value(parsed::<T>(value)).unwrap(), *value);
+    }
+
+    assert_eq!(fixture["state"]["operatorApi"], operator::VERSION);
+    wire::<operator::State>(&fixture["state"]);
+    wire::<operator::Say>(&fixture["say"]);
+    wire::<operator::Said>(&fixture["said"]);
+    wire::<operator::Answer>(&fixture["answer"]);
+    wire::<operator::Answer>(&fixture["answerText"]);
+    wire::<operator::Stop>(&fixture["stop"]);
+    wire::<operator::Seen>(&fixture["seen"]);
+    wire::<operator::Feed>(&fixture["feed"]);
+    wire::<operator::Feed>(&fixture["expired"]);
+    wire::<Vec<operator::Answered>>(&fixture["answers"]);
+    wire::<bool>(&fixture["stopped"]);
+    wire::<Vec<operator::RunId>>(&fixture["markedSeen"]);
+    let event: operator::Event = parsed(&json!({
+        "seq": 5, "id": "a", "kind": "futureFact", "newField": true,
+    }));
+    assert_eq!(event.fact, operator::Fact::Unknown);
 }
 
 #[derive(Deserialize)]

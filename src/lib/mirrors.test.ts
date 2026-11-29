@@ -60,6 +60,37 @@ const ENVELOPE: Envelope = {
   createdAt: 0,
 };
 
+interface OperatorMirror {
+  state: {
+    operatorApi: 1;
+    groups: { id: string; name: string }[];
+    agents: {
+      id: string;
+      groupId: string;
+      name: string;
+      status: "idle" | "working" | "waiting" | "paused";
+    }[];
+    asks: { id: string; conversationId: string | null; choices: string[]; updatedAt: number }[];
+    unseenResults: { runId: string; status: string }[];
+    cursor: number;
+  };
+  say: { key: string; conversationId: string; agentId: string; text: string };
+  said: { messageId: string; runId: string };
+  answer: { askId: string; updatedAt: number; response: { kind: "choice"; index: number } };
+  answerText: { response: { kind: "text"; text: string } };
+  stop: { runId: string };
+  answers: ("accepted" | "alreadyAnswered" | "lapsed" | "changed")[];
+  stopped: boolean;
+  markedSeen: string[];
+  seen: { runIds: string[] };
+  feed: {
+    status: "events";
+    cursor: number;
+    events: { seq: number; kind: "ask" | "reply" | "notify" }[];
+  };
+  expired: { status: "expired"; cursor: number };
+}
+
 const CHECKS: Record<string, Check> = {
   builds: each(([a, b]: [string, string]) => otherBuild(a, b)),
   compact: each(compact),
@@ -118,6 +149,56 @@ const CHECKS: Record<string, Check> = {
         allDay: time === null,
       }),
   ),
+  operator: (file) => {
+    const sample = file as OperatorMirror;
+    expect(sample.state.operatorApi).toBe(1);
+    expect(sample.state.agents[0]).toEqual({
+      id: sample.say.agentId,
+      groupId: sample.state.groups[0]?.id,
+      name: "Pip",
+      status: "waiting",
+    });
+    expect(sample.state.asks[0]).toMatchObject({
+      id: sample.answer.askId,
+      conversationId: sample.say.conversationId,
+      choices: ["Small", "Large"],
+      updatedAt: sample.answer.updatedAt,
+    });
+    expect(sample.answer.response).toEqual({ kind: "choice", index: 0 });
+    expect(sample.answerText.response).toEqual({ kind: "text", text: "Small please." });
+    expect(sample.stop.runId).toBe(sample.said.runId);
+    expect(sample.seen.runIds).toEqual([sample.said.runId]);
+    expect(sample.answers).toEqual(["accepted", "alreadyAnswered", "lapsed", "changed"]);
+    expect(sample.stopped).toBe(true);
+    expect(sample.markedSeen).toEqual(sample.seen.runIds);
+    expect(sample.feed.status).toBe("events");
+    expect(sample.feed.events.map(({ seq, kind }) => [seq, kind])).toEqual([
+      [1, "ask"],
+      [2, "ask"],
+      [3, "reply"],
+      [4, "notify"],
+    ]);
+    expect(sample.feed.events[0]).toMatchObject({
+      change: { status: "opened", ask: sample.state.asks[0] },
+    });
+    expect(sample.feed.events[1]).toMatchObject({
+      change: { status: "closed", askId: sample.answer.askId },
+    });
+    expect(sample.feed.events[2]).toMatchObject({
+      conversationId: sample.say.conversationId,
+      cause: sample.said.messageId,
+    });
+    expect(sample.feed.events[3]).toMatchObject({
+      inConversation: false,
+      items: [{ runId: sample.said.runId, kind: "finished" }],
+    });
+    expect(sample.expired).toEqual({ status: "expired", cursor: sample.state.cursor });
+    expect(sample.feed.cursor).toBe(sample.state.cursor);
+    expect(sample.state.unseenResults[0]).toMatchObject({
+      runId: sample.said.runId,
+      status: "done",
+    });
+  },
   "plain-text": (file) => {
     for (const { input, expected, rust, web } of file as {
       input: Part[];
