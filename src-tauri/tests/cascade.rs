@@ -7334,30 +7334,66 @@ async fn a_request_a_stop_ended_says_nobody_decided_and_files_nothing() {
     assert!(h.runtime.store().decisions(None).unwrap().is_empty());
 }
 
-fn crash(h: Harness, paused: &[&str]) -> (Harness, Vec<RunId>, usize) {
-    for id in h.ids.values() {
-        h.runtime.stop_agent(*id);
+struct CrashHost(Option<tokio::runtime::Runtime>);
+
+impl CrashHost {
+    fn start(build: impl FnOnce() -> Harness) -> (Harness, Self) {
+        let host = Self(Some(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap(),
+        ));
+        let harness = {
+            let _entered = host.0.as_ref().unwrap().enter();
+            build()
+        };
+        (harness, host)
     }
-    let store = Store::open(&h._dir.path().join("guac.db")).unwrap();
+}
+
+impl Drop for CrashHost {
+    fn drop(&mut self) {
+        tokio::task::block_in_place(|| drop(self.0.take()));
+    }
+}
+
+fn crash(
+    h: Harness,
+    host: CrashHost,
+    crashed: &std::sync::atomic::AtomicBool,
+    paused: &[&str],
+) -> (Harness, CrashHost, Vec<RunId>, usize) {
+    drop(host);
+    crashed.store(true, Ordering::SeqCst);
+    let Harness { runtime, ids, _dir, .. } = h;
+    let config = runtime.config();
+    drop(runtime);
+
+    let store = Store::open(&_dir.path().join("guac.db")).unwrap();
     let recovered = guac_lib::boot::recover(&store).unwrap();
     let again = recovered.resumed.iter().map(|put| put.envelope.run_id).collect();
     let interrupted = recovered.interrupted;
-    for (name, id) in &h.ids {
+    for (name, id) in &ids {
         let lifecycle =
             if paused.contains(&name.as_str()) { Lifecycle::Paused } else { Lifecycle::Active };
         store.set_lifecycle(*id, lifecycle).unwrap();
     }
-    let sink = RecordingSink::new();
-    let runtime = Runtime::new(
-        store,
-        LlmClient::new().unwrap(),
-        h.runtime.config(),
-        OnDisk::under(h._dir.path()),
-        sink.clone(),
-    );
-    let started = runtime.start_all().unwrap();
-    runtime.pick_up(&started, recovered);
-    (Harness { runtime, sink, ids: h.ids, _dir: h._dir }, again, interrupted)
+    let (h, host) = CrashHost::start(|| {
+        let sink = RecordingSink::new();
+        let runtime = Runtime::new(
+            store,
+            LlmClient::new().unwrap(),
+            config,
+            OnDisk::under(_dir.path()),
+            sink.clone(),
+        );
+        let started = runtime.start_all().unwrap();
+        runtime.pick_up(&started, recovered);
+        Harness { runtime, sink, ids, _dir }
+    });
+    (h, host, again, interrupted)
 }
 
 async fn hangs_until(crashed: Arc<std::sync::atomic::AtomicBool>, answer: &'static str) -> Stub {
@@ -7428,11 +7464,10 @@ fn interrupted_runs(h: &Harness, name: &str) -> Vec<RunId> {
 async fn a_message_queued_behind_a_busy_turn_is_answered_after_a_crash() {
     let crashed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stub = hangs_until(crashed.clone(), "Second handled.").await;
-    let h = harness(&stub, &["Researcher"], GuardLimits::default());
+    let (h, host) = CrashHost::start(|| harness(&stub, &["Researcher"], GuardLimits::default()));
     let (first, second) = queued_behind_a_busy_turn(&h, &stub).await;
 
-    crashed.store(true, Ordering::SeqCst);
-    let (h, again, interrupted) = crash(h, &[]);
+    let (h, _host, again, interrupted) = crash(h, host, &crashed, &[]);
     assert_eq!(again, [second], "delivered again: no turn had started on it");
     assert_eq!(interrupted, 1);
     h.settle(second).await;
@@ -7448,12 +7483,11 @@ async fn a_message_queued_behind_a_busy_turn_is_answered_after_a_crash() {
 async fn a_message_whose_turn_had_called_the_model_is_reported_not_delivered_again() {
     let crashed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stub = hangs_until(crashed.clone(), "Should not be asked.").await;
-    let h = harness(&stub, &["Researcher"], GuardLimits::default());
+    let (h, host) = CrashHost::start(|| harness(&stub, &["Researcher"], GuardLimits::default()));
     let run = h.runtime.send_from_human(h.id("Researcher"), "Send the invoice.").unwrap();
     h.wait_until("the call to be in the air", |_| stub.calls.load(Ordering::SeqCst) >= 1).await;
 
-    crashed.store(true, Ordering::SeqCst);
-    let (h, again, interrupted) = crash(h, &[]);
+    let (h, _host, again, interrupted) = crash(h, host, &crashed, &[]);
     assert!(again.is_empty(), "a started turn is never repeated on its own");
     assert_eq!(interrupted, 1);
     assert_eq!(h.runtime.live_runs(), 0, "nothing was handed to an agent");
@@ -7465,11 +7499,11 @@ async fn a_message_whose_turn_had_called_the_model_is_reported_not_delivered_aga
 async fn a_message_two_crashes_in_a_row_find_unstarted_is_answered_once() {
     let crashed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stub = hangs_until(crashed.clone(), "Second handled.").await;
-    let h = harness(&stub, &["Researcher"], GuardLimits::default());
+    let (h, host) = CrashHost::start(|| harness(&stub, &["Researcher"], GuardLimits::default()));
     let researcher = h.id("Researcher");
     let (first, second) = queued_behind_a_busy_turn(&h, &stub).await;
 
-    let (h, again, interrupted) = crash(h, &["Researcher"]);
+    let (h, host, again, interrupted) = crash(h, host, &crashed, &["Researcher"]);
     assert_eq!(again, [second]);
     assert_eq!(interrupted, 1);
     h.wait_until("it to hold the message", |h| {
@@ -7481,8 +7515,7 @@ async fn a_message_two_crashes_in_a_row_find_unstarted_is_answered_once() {
     .await;
     assert_eq!(stub.calls.load(Ordering::SeqCst), 1, "paused: nothing started on it");
 
-    crashed.store(true, Ordering::SeqCst);
-    let (h, again, interrupted) = crash(h, &[]);
+    let (h, _host, again, interrupted) = crash(h, host, &crashed, &[]);
     assert_eq!(again, [second], "still unstarted, so delivered again");
     assert_eq!(interrupted, 0, "the first was reported once, by the first crash");
     h.settle(second).await;
@@ -7510,7 +7543,7 @@ async fn a_decision_answer_queued_behind_a_busy_turn_is_followed_through_after_a
         }
     })
     .await;
-    let h = harness(&stub, &["Assistant"], GuardLimits::default());
+    let (h, host) = CrashHost::start(|| harness(&stub, &["Assistant"], GuardLimits::default()));
     let agent = h.runtime.store().get_agent(h.id("Assistant")).unwrap().unwrap();
     let decision = h
         .runtime
@@ -7537,8 +7570,7 @@ async fn a_decision_answer_queued_behind_a_busy_turn_is_followed_through_after_a
     let delivery = answered.delivery_run.unwrap();
     h.wait_until("the answer to queue", |h| h.runtime.inbox_depth(agent.id) == 1).await;
 
-    crashed.store(true, Ordering::SeqCst);
-    let (h, again, interrupted) = crash(h, &[]);
+    let (h, _host, again, interrupted) = crash(h, host, &crashed, &[]);
     assert_eq!(again, [delivery], "the answer is delivered again: nothing had read it");
     assert_eq!(interrupted, 1);
     let row = h.runtime.store().decisions(None).unwrap().remove(0);
