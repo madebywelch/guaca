@@ -244,7 +244,7 @@ describe("who pays for a group's turns", () => {
     try {
       open();
       pane("Provider");
-      expect(screen.getByText("Not on a server")).toBeTruthy();
+      expect(screen.getByText("Not on this host")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Use the Claude subscription" })).toBeNull();
       expect(button(/LM Studio/).disabled).toBe(true);
       expect(button(/LM Studio/).textContent).toContain("Not from a server");

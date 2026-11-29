@@ -998,3 +998,83 @@ pub fn command_state(h: &Harness) -> Arc<guac_lib::commands::AppState> {
         artifact_port: Arc::new(AtomicU16::new(0)),
     })
 }
+
+pub const SPACE_NAME: &str = "my-space.fly.dev";
+pub const IN_A_BROWSER: &str = "https://my-space.fly.dev";
+pub const IN_THE_MAC_APP: &str = "tauri://localhost";
+pub const SPACE_TOKEN: &str = "the-space-token-only-its-owner-has";
+
+#[cfg(feature = "server")]
+pub async fn space() -> (std::net::SocketAddr, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("a temporary workspace");
+    let bound = guac_lib::server::bind(guac_lib::server::Settings {
+        root: dir.path().to_path_buf(),
+        bind: "127.0.0.1:0".parse().expect("a loopback address"),
+        token: SPACE_TOKEN.to_string(),
+        web: None,
+        origin: None,
+        updater: None,
+        browser: None,
+        space: true,
+    })
+    .await
+    .expect("the space opens");
+    let addr = bound.addr;
+    tokio::spawn(bound.serve());
+    (addr, dir)
+}
+
+#[cfg(feature = "server")]
+pub async fn from_afar(
+    addr: std::net::SocketAddr,
+    origin: &str,
+    token: Option<&str>,
+    name: &str,
+    args: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let mut request = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/call"))
+        .header("Host", SPACE_NAME)
+        .header("X-Forwarded-Host", SPACE_NAME)
+        .header("X-Forwarded-Proto", "https")
+        .header("Origin", origin)
+        .json(&serde_json::json!({ "name": name, "args": args }));
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().await.expect("the space answers");
+    let status = response.status().as_u16();
+    (status, response.json().await.expect("the answer is JSON"))
+}
+
+#[cfg(feature = "server")]
+pub async fn space_events(
+    addr: std::net::SocketAddr,
+) -> tokio::sync::mpsc::UnboundedReceiver<String> {
+    use futures_util::StreamExt;
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/v1/events?token={SPACE_TOKEN}"))
+            .await
+            .expect("the event socket opens");
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(message)) = socket.next().await {
+            if let Ok(text) = message.into_text() {
+                if tx.send(text.to_string()).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    rx
+}
+
+#[cfg(feature = "server")]
+pub fn drained(events: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> String {
+    let mut seen = String::new();
+    while let Ok(event) = events.try_recv() {
+        seen.push_str(&event);
+        seen.push('\n');
+    }
+    seen
+}

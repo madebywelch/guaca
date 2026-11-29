@@ -10,7 +10,9 @@ const safeErrors = new Set([
   "Claude sign-in is no longer active.",
   "Enter the code from the Claude sign-in page.",
   "Claude couldn't read that code; copy the full code.",
+  "Claude didn't accept that code. Each code works once, for the sign-in that showed it.",
 ]);
+const tryAgain = "Press Try again to get a new sign-in page and code.";
 
 function signinError(value: unknown): string {
   if (
@@ -189,28 +191,36 @@ export function ClaudeSignin({
             !row && <p>Signed in to Claude on this host.</p>
           ) : session ? (
             <>
-              <p>Open this address, sign in, then paste the code Claude gives you here:</p>
-              <p>
-                <a
-                  className="claude-signin__link"
-                  href={session.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={(event) => {
-                    event.preventDefault();
-                    const current = generation.current;
-                    void openExternal(session.url).catch(() => {
-                      if (generation.current === current) {
-                        setError("The browser didn't open. Copy the address above to continue.");
-                      }
-                    });
-                  }}
-                >
-                  {session.url}
-                </a>
+              <ol className="claude-signin__steps">
+                <li>
+                  <a
+                    className="claude-signin__link"
+                    href={session.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      const current = generation.current;
+                      void openExternal(session.url).catch(() => {
+                        if (generation.current === current) {
+                          setError("The browser didn't open. Copy the address below to continue.");
+                        }
+                      });
+                    }}
+                  >
+                    Open the Claude sign-in page
+                  </a>{" "}
+                  and sign in with the account that has your plan.
+                </li>
+                <li>When you are done, Claude shows a code. Copy all of it.</li>
+                <li>Paste the code below and press Submit code.</li>
+              </ol>
+              <p className="hint">
+                The page can be opened on any device. Its address:{" "}
+                <span className="claude-signin__address">{session.url}</span>
               </p>
               <label className="field">
-                <span className="field__label">Code from browser</span>
+                <span className="field__label">Code from Claude</span>
                 <input
                   className="input"
                   value={code}
@@ -234,6 +244,7 @@ export function ClaudeSignin({
             </>
           ) : (
             <>
+              {error && <p role="alert">{`${error} ${tryAgain}`}</p>}
               {!row && action}
               {busy && (
                 <button type="button" className="btn" onClick={cancel}>
@@ -242,7 +253,8 @@ export function ClaudeSignin({
               )}
             </>
           )}
-          {error && <p role="alert">{error}</p>}
+          {busy && session && <p role="status">Checking the code with Claude…</p>}
+          {error && session && <p role="alert">{error}</p>}
         </div>
       )}
     </div>

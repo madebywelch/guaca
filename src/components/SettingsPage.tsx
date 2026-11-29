@@ -1034,7 +1034,7 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                       aria-current={provider === "claude"}
                       title={
                         !capabilities.claudeProvider
-                          ? "Runs the claude program where you signed in, which is your own machine, so a server cannot offer it."
+                          ? "This host does not offer the claude program, so a Claude plan cannot pay for turns here."
                           : claudeInstalled === false
                             ? "Runs the claude program, which is not installed on this host."
                             : "Runs the claude program, and uses whatever it is signed in to and set to."
@@ -1044,7 +1044,7 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                         <span className="preset__name">Claude subscription</span>
                         <span className="preset__url">
                           {!capabilities.claudeProvider
-                            ? "Only where you signed in"
+                            ? "Not offered by this host"
                             : claudeInstalled === false
                               ? "Install the claude program"
                               : "Runs the claude program"}
@@ -1052,7 +1052,7 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                       </span>
                       {!capabilities.claudeProvider ? (
                         <span className="preset__state" data-ready="false">
-                          Not on a server
+                          Not on this host
                         </span>
                       ) : claudeInstalled === false ? (
                         <span className="preset__state" data-ready="false">
