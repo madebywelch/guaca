@@ -402,6 +402,7 @@ fn signed_in_where(
         widgets: Vec::new(),
         attention: Default::default(),
         delivery: Default::default(),
+        interfaces: Default::default(),
     };
 
     let sink = RecordingSink::new();
@@ -812,6 +813,7 @@ async fn a_real_subscription_answers_a_real_turn() {
         widgets: Vec::new(),
         attention: Default::default(),
         delivery: Default::default(),
+        interfaces: Default::default(),
     };
 
     let sink = RecordingSink::new();

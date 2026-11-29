@@ -76,6 +76,7 @@ import { Compost } from "./Compost";
 import { GroupTransfer, LegacyGroups } from "./GroupTransfer";
 import { HostChoice } from "./HostSetup";
 import { HostUpdatePanel } from "./HostUpdates";
+import { InterfacesPane } from "./InterfacesPane";
 import { Permissions } from "./Permissions";
 import { ProviderPresets, SubscriptionModel } from "./ProviderFields";
 import { SkillList } from "./SkillList";
@@ -1918,6 +1919,8 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                 )}
               </>
             )}
+
+            {section === "interfaces" && <InterfacesPane />}
 
             {section === "shortcuts" && (
               <>

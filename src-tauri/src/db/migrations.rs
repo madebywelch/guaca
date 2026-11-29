@@ -2212,6 +2212,25 @@ CREATE TRIGGER recall_cards_append_only BEFORE UPDATE ON recall_cards BEGIN
 END;
 "#,
     ),
+    (
+        83,
+        r#"
+CREATE TABLE operator_feed (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    key        TEXT    NOT NULL UNIQUE,
+    kind       TEXT    NOT NULL,
+    body       TEXT    NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX operator_feed_age ON operator_feed (created_at);
+CREATE TABLE interface_links (
+    scope TEXT NOT NULL,
+    key   TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (scope, key)
+) WITHOUT ROWID;
+"#,
+    ),
 ];
 
 pub const DEFAULT_GROUP_ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -2391,6 +2410,7 @@ mod tests {
         (80, "cfb92921daf974ffd88d8415551947ce65b6214fb8d895b9add4c29de403e54b"),
         (81, "5f81ca2cec639d751bad5b3560098720f54b3affaa3930930997b9898b1a64a9"),
         (82, "f538e384fc6162efc5c5b20dde3d4afd75fd0c2053f99b61973f802c52e10913"),
+        (83, "bec11d4911a8a7da45ebed554f1d0bb831923dc5fb62bbf1f585fc38d5d15c56"),
     ];
 
     fn memory() -> Connection {

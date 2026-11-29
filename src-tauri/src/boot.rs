@@ -31,6 +31,7 @@ impl Paths {
 }
 
 pub struct Booted {
+    pub interfaces: Arc<crate::interfaces::Interfaces>,
     pub runtime: Runtime,
     pub subscription: Arc<Subscription>,
     pub account: Arc<Account>,
@@ -133,7 +134,17 @@ pub async fn open(
         "workspace open"
     );
 
-    Ok(Booted { runtime, subscription, account, artifacts, artifact_port, config_path, started })
+    let interfaces = crate::interfaces::Interfaces::open(runtime.clone());
+    Ok(Booted {
+        interfaces,
+        runtime,
+        subscription,
+        account,
+        artifacts,
+        artifact_port,
+        config_path,
+        started,
+    })
 }
 
 fn sweep_providers(runtime: &Runtime) {

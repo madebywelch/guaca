@@ -620,6 +620,7 @@ fn build(
         widgets: Vec::new(),
         attention: Default::default(),
         delivery: Default::default(),
+        interfaces: Default::default(),
     };
 
     let sink = RecordingSink::new();
@@ -982,6 +983,10 @@ pub fn command_state(h: &Harness) -> Arc<guac_lib::commands::AppState> {
     };
     use std::sync::atomic::AtomicU16;
     Arc::new(AppState {
+        interfaces: guac_lib::interfaces::Interfaces::at(
+            h.runtime.clone(),
+            "http://127.0.0.1:9".into(),
+        ),
         runtime: h.runtime.clone(),
         menubar: Arc::new(|_| {}),
         secret: None,

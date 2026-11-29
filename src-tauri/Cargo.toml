@@ -1,6 +1,6 @@
 [package]
 name = "guac"
-version = "0.5.1"
+version = "0.6.0"
 description = "Guac: a local, no-auth chat surface where you and your agents talk to each other."
 authors = ["madebywelch"]
 edition = "2021"
@@ -100,7 +100,7 @@ required-features = ["server"]
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "test-util"] }
-axum = "0.7"
+axum = { version = "0.7", features = ["ws"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-user-notifications = "0.3"

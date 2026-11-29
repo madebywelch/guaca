@@ -43,3 +43,13 @@ export function modelName(id: string): string {
   const named = words.join(" ").replace(/^GPT (\d)/, "GPT-$1");
   return named || id.trim();
 }
+
+export function answeredBy(
+  agent: AgentCard,
+  group: Group | undefined,
+  settings: Settings | null,
+): string {
+  const runs = runsOn(agent, group, settings);
+  if (runs.model === "No model set" || runs.model === "Claude subscription") return runs.model;
+  return modelName(runs.model);
+}

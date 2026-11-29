@@ -37,6 +37,14 @@ export const PLACE_LABELS: Record<Place, string> = {
 
 export const APP_SETTINGS = "App settings";
 
+export const MORE = "More";
+
+export const SHORTCUTS = "Keyboard shortcuts";
+
+export const ADD_QUICK_ACTION = "Add a quick action";
+
+export const EDIT_QUICK_ACTIONS = "Edit quick actions";
+
 export function groupsLabel(count: number): string {
   return count > 1 ? PLACE_LABELS.groups : "Agents";
 }

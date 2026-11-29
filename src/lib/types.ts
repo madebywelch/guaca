@@ -525,6 +525,15 @@ export interface Capabilities {
 
 export type LocalBrowser = "absent" | "kernel" | "idle" | "settingUp" | "ready";
 
+export interface SlackStatus {
+  enabled: boolean;
+  connected: boolean;
+  pairingCode: string | null;
+  pairingExpiresAt: number | null;
+  pairedAs: { team: string; user: string; channel: string } | null;
+  problem: string | null;
+}
+
 export interface Settings {
   operatorName: string;
   e2bKeySet: boolean;
