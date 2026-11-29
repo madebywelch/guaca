@@ -110,6 +110,7 @@ impl Reach {
 pub type MenubarFeed = Arc<dyn Fn(Option<crate::menubar::Presence>) + Send + Sync>;
 
 pub struct AppState {
+    pub interfaces: Arc<crate::interfaces::Interfaces>,
     pub runtime: Runtime,
     pub menubar: MenubarFeed,
     pub secret: Option<Arc<str>>,
@@ -2324,6 +2325,26 @@ pub async fn release_delivery(state: &AppState, id: String, client: String) -> R
         return Ok(false);
     };
     Ok(state.runtime.release_delivery(&id, &page)?)
+}
+
+pub async fn interface_status(state: &AppState) -> Reply<crate::interfaces::Status> {
+    Ok(state.interfaces.status())
+}
+
+pub async fn interface_connect(
+    state: &AppState,
+    bot_token: String,
+    app_token: String,
+) -> Reply<crate::interfaces::Status> {
+    state.interfaces.connect(bot_token, app_token).await
+}
+
+pub async fn interface_pairing_code(state: &AppState) -> Reply<crate::interfaces::Status> {
+    state.interfaces.new_code()
+}
+
+pub async fn interface_disconnect(state: &AppState) -> Reply<crate::interfaces::Status> {
+    state.interfaces.disconnect().await
 }
 
 pub async fn push_report(state: &AppState) -> Reply<crate::push::Report> {

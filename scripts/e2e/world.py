@@ -66,6 +66,15 @@ def redact(text: str, secrets_: list[str]) -> str:
     return re.sub(r"#token=[^\s\"']+", "#token=<redacted>", text)
 
 
+def scrub(directory: Path, secrets_: list[str]) -> None:
+    for path in directory.rglob("*"):
+        if path.is_file() and path.suffix != ".png":
+            raw = path.read_bytes().decode("utf-8", "surrogateescape")
+            clean = redact(raw, secrets_)
+            if clean != raw:
+                path.write_bytes(clean.encode("utf-8", "surrogateescape"))
+
+
 @dataclass
 class Call:
 
@@ -386,6 +395,7 @@ class Host:
         self.binary = binary
         self.minute_ms = minute_ms
         self.updater = updater
+        self.slack_api: str | None = None
         self.egress = egress
         self.port = 0
         self.token = secrets.token_hex(32)
@@ -421,6 +431,8 @@ class Host:
         }
         if self.minute_ms:
             env["GUACA_PROBE_MINUTE_MS"] = str(self.minute_ms)
+        if self.slack_api:
+            env["GUACA_SLACK_API"] = self.slack_api
         if self.updater:
             env["GUACA_UPDATER_SOCKET"] = str(self.updater)
         self.starts += 1
@@ -527,6 +539,15 @@ class World:
                          binary or (GUACAD_CLOCK if clock_minute_ms else GUACAD), clock_minute_ms,
                          self.updater.path if self.updater else None)
         self.browser: Browser | None = None
+        self.slack = None
+
+    def stand_in_slack(self):
+        from .slack import Slack
+
+        self.slack = Slack()
+        self.host.slack_api = self.slack.api
+        return self.slack
+
 
 
     def start(self, browser: bool = True) -> None:
@@ -571,7 +592,8 @@ class World:
     def close(self) -> None:
         for stop in (lambda: self.browser and self.browser.close(), self.host.stop,
                      self.model.stop, self.egress.stop, self.browser_egress.stop,
-                     lambda: self.updater and self.updater.stop()):
+                     lambda: self.updater and self.updater.stop(),
+                     lambda: self.slack and self.slack.stop()):
             try:
                 stop()
             except Exception:
@@ -582,9 +604,7 @@ class World:
         browser_log = self.scratch / f"browser-{self.host.starts}/chromium.log"
         if browser_log.exists():
             shutil.copy(browser_log, self.evidence / "chromium.log")
-        log = self.host.log
-        if log.exists():
-            log.write_text(redact(log.read_text(errors="replace"), self.hidden))
+        scrub(self.evidence, self.hidden)
         shutil.rmtree(self.scratch, ignore_errors=True)
 
 
@@ -607,7 +627,7 @@ class World:
         slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:48]
         stem = f"{self.shots:02}-{slug}"
         try:
-            if any(secret in self.ui.text() for secret in self.secrets):
+            if any(secret in self.ui.text() for secret in self.hidden):
                 (self.evidence / f"{stem}.png.withheld").write_text("a secret was on screen\n")
             else:
                 self.ui.screenshot(self.evidence / f"{stem}.png")

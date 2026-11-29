@@ -6,11 +6,21 @@ import { artifactUrl } from "../lib/files";
 import { useForYouCount } from "../lib/held";
 import { hostLabel, hostPlace } from "../lib/host";
 import { api } from "../lib/ipc";
-import { APP_SETTINGS, PLACE_LABELS } from "../lib/menu";
+import { formatCombo } from "../lib/keybinds";
+import {
+  ADD_QUICK_ACTION,
+  APP_SETTINGS,
+  EDIT_QUICK_ACTIONS,
+  groupsLabel,
+  MORE,
+  PLACE_LABELS,
+  SHORTCUTS,
+} from "../lib/menu";
 import { questions } from "../lib/questions";
 import { quickTitle } from "../lib/quick";
 import { skew } from "../lib/releases";
 import { useStore } from "../lib/store";
+import { useTouchScreen } from "../lib/touch";
 import { desktop } from "../lib/transport";
 import {
   type AgentId,
@@ -25,22 +35,26 @@ import {
 import { type BarFace, type BarLook, barFace, barLook, dressed } from "../lib/widget";
 import { useHostState } from "./HostUpdates";
 import { Icon } from "./Icon";
+import { type PopItem, PopMenu } from "./PopMenu";
 
 interface Props {
   onOpen: (place: QuickPlace) => void;
   onMessage: (agentId: AgentId, text: string) => Promise<void>;
+  onGroups?: () => void;
 }
 
-export function StatusBar({ onOpen, onMessage }: Props) {
+export function StatusBar({ onOpen, onMessage, onGroups }: Props) {
   const settings = useStore((s) => s.settings);
   const setSettings = useStore((s) => s.setSettings);
   const agents = useStore((s) => s.agents);
+  const groups = useStore((s) => s.groups);
   const link = useStore((s) => s.link);
   const lastHeard = useStore((s) => s.lastHeard);
   const showArtifacts = useStore((s) => s.showArtifacts);
   const waiting = useForYouCount();
   const host = useHostState();
   const look = useBarLook();
+  const touch = useTouchScreen();
   const [editing, setEditing] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,6 +72,8 @@ export function StatusBar({ onOpen, onMessage }: Props) {
     host: host?.health ?? null,
     lastHeard: link === "down" ? lastHeard : null,
   });
+  const flagged = label.drift || link === "down";
+  const openHost = () => onOpen({ kind: "settings", section: "workspace" });
 
   const run = async (action: QuickAction) => {
     setError(null);
@@ -93,22 +109,44 @@ export function StatusBar({ onOpen, onMessage }: Props) {
     }
   };
 
-  const opened = new Set(
-    actions.flatMap((action) => (action.does.kind === "open" ? [action.does.place.kind] : [])),
-  );
+  const more: PopItem[][] = [
+    [
+      { label: PLACE_LABELS.artifacts, run: () => showArtifacts({ id: null }) },
+      { label: PLACE_LABELS.calendar, run: () => onOpen({ kind: "calendar" }) },
+      ...(onGroups ? [{ label: groupsLabel(groups.length), run: onGroups }] : []),
+    ],
+    [
+      ...(touch
+        ? []
+        : [{ label: empty ? ADD_QUICK_ACTION : EDIT_QUICK_ACTIONS, run: () => setEditing(true) }]),
+      { label: label.text, title: label.title, run: openHost },
+      ...(touch
+        ? []
+        : [
+            {
+              label: SHORTCUTS,
+              keys: formatCombo({ key: "/", mod: true }),
+              keyshortcuts: "Meta+/ Control+/",
+              run: () => onOpen({ kind: "settings", section: "shortcuts" }),
+            },
+          ]),
+    ],
+  ];
 
   return (
     <footer className="statusbar">
-      <button
-        type="button"
-        className="statusbar__host"
-        data-drift={label.drift ? "" : undefined}
-        data-stale={link === "down" ? "" : undefined}
-        title={label.title}
-        onClick={() => onOpen({ kind: "settings", section: "workspace" })}
-      >
-        {label.text}
-      </button>
+      {flagged && (
+        <button
+          type="button"
+          className="statusbar__host"
+          data-drift={label.drift ? "" : undefined}
+          data-stale={link === "down" ? "" : undefined}
+          title={label.title}
+          onClick={openHost}
+        >
+          {label.text}
+        </button>
+      )}
       {widgets.length > 0 && (
         <div className="statusbar__widgets" role="toolbar" aria-label="Pinned pages">
           {widgets.map((widget) => (
@@ -122,69 +160,61 @@ export function StatusBar({ onOpen, onMessage }: Props) {
           ))}
         </div>
       )}
-      <div className="statusbar__actions" role="toolbar" aria-label="Quick actions">
-        {actions.map((action) => (
-          <span className="statusbar__action" key={action.id}>
-            <button
-              type="button"
-              className="statusbar__button"
-              title={quickTitle(action, nameOf)}
-              disabled={running}
-              onClick={() => void run(action)}
-            >
-              {action.label}
-            </button>
-            {editing && (
+      {(actions.length > 0 || editing) && (
+        <div className="statusbar__actions" role="toolbar" aria-label="Quick actions">
+          {actions.map((action) => (
+            <span className="statusbar__action" key={action.id}>
               <button
                 type="button"
-                className="statusbar__remove"
-                aria-label={`Remove ${action.label}`}
-                onClick={() => void remove(action)}
+                className="statusbar__button"
+                title={quickTitle(action, nameOf)}
+                disabled={running}
+                onClick={() => void run(action)}
               >
-                <Icon name="close" size={16} />
+                {action.label}
               </button>
-            )}
-          </span>
-        ))}
-        <button
-          type="button"
-          className="statusbar__edit"
-          aria-pressed={editing}
-          onClick={() => setEditing(!editing)}
-        >
-          {editing ? "Done" : empty ? "Add a quick action" : "Edit"}
-        </button>
-      </div>
+              {editing && (
+                <button
+                  type="button"
+                  className="statusbar__remove"
+                  aria-label={`Remove ${action.label}`}
+                  onClick={() => void remove(action)}
+                >
+                  <Icon name="close" size={16} />
+                </button>
+              )}
+            </span>
+          ))}
+          {editing && (
+            <button
+              type="button"
+              className="statusbar__edit"
+              aria-pressed="true"
+              onClick={() => setEditing(false)}
+            >
+              Done
+            </button>
+          )}
+        </div>
+      )}
       <nav className="statusbar__places" aria-label="Places">
         <button
           type="button"
           className="statusbar__place"
-          onClick={() => showArtifacts({ id: null })}
+          aria-label={
+            waiting > 0 ? `${PLACE_LABELS.forYou}, ${questions(waiting)}` : PLACE_LABELS.forYou
+          }
+          onClick={() => onOpen({ kind: "forYou" })}
         >
-          {PLACE_LABELS.artifacts}
+          {PLACE_LABELS.forYou}
+          {waiting > 0 && <b className="statusbar__count">{questions(waiting)}</b>}
         </button>
-        {!opened.has("calendar") && (
-          <button
-            type="button"
-            className="statusbar__place"
-            onClick={() => onOpen({ kind: "calendar" })}
-          >
-            {PLACE_LABELS.calendar}
-          </button>
-        )}
-        {!opened.has("forYou") && (
-          <button
-            type="button"
-            className="statusbar__place"
-            aria-label={
-              waiting > 0 ? `${PLACE_LABELS.forYou}, ${questions(waiting)}` : PLACE_LABELS.forYou
-            }
-            onClick={() => onOpen({ kind: "forYou" })}
-          >
-            {PLACE_LABELS.forYou}
-            {waiting > 0 && <b className="statusbar__count">{questions(waiting)}</b>}
-          </button>
-        )}
+        <PopMenu
+          label={MORE}
+          className="statusbar__more"
+          face={<Icon name="more" size={16} />}
+          groups={more}
+        />
       </nav>
       {error && (
         <span className="statusbar__error" role="alert">

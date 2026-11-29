@@ -437,7 +437,7 @@ describe("who said what", () => {
 });
 
 describe("what the head says answers", () => {
-  it("names the model once, by the name a person reads, and never by its id", () => {
+  it("leaves the model to the agent's menu, and never shows its id", () => {
     const { container } = open([envelope({ parts: [{ type: "text", text: "hi" }] })]);
     act(() =>
       useStore.setState((state) => ({
@@ -446,9 +446,8 @@ describe("what the head says answers", () => {
         ),
       })),
     );
-    expect(container.querySelector(".pane__meta")?.textContent).toBe("Claude Sonnet 4.5");
+    expect(container.querySelector(".pane__header")?.textContent).not.toContain("Claude Sonnet");
     expect(container.textContent).not.toContain("anthropic/claude-sonnet-4.5");
-    expect(container.textContent?.split("Claude Sonnet 4.5")).toHaveLength(2);
   });
 });
 

@@ -207,8 +207,8 @@ describe("the agent's page, past the conversation", () => {
     expect(screen.queryByRole("heading", { name: "Notebook" })).toBeNull();
 
     expect(VIEWS.map((tab) => tab.label)).toEqual([
-      "Now",
       "Conversation",
+      "Now",
       "Memory",
       "Notebook",
       "Routines",

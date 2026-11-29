@@ -178,6 +178,25 @@ pub struct AppConfig {
     pub attention: crate::domain::outbox::Attention,
     #[serde(default)]
     pub delivery: DeliveryConfig,
+    #[serde(default)]
+    pub interfaces: InterfacesConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InterfacesConfig {
+    pub slack: Option<SlackConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackConfig {
+    pub installation: String,
+    pub team: String,
+    pub bot_user: String,
+    pub bot_token: Secret,
+    pub app_token: Secret,
+    pub paired: Option<crate::interfaces::slack::Identity>,
 }
 
 #[derive(Clone, PartialEq, Default, Deserialize)]
@@ -841,6 +860,24 @@ struct OnDisk<'a> {
     widgets: &'a [crate::domain::widget::Widget],
     attention: crate::domain::outbox::Attention,
     delivery: DeliveryOnDisk<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interfaces: Option<InterfacesOnDisk<'a>>,
+}
+
+#[derive(Serialize)]
+struct InterfacesOnDisk<'a> {
+    slack: SlackOnDisk<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SlackOnDisk<'a> {
+    installation: &'a str,
+    team: &'a str,
+    bot_user: &'a str,
+    bot_token: &'a str,
+    app_token: &'a str,
+    paired: &'a Option<crate::interfaces::slack::Identity>,
 }
 
 #[derive(Serialize)]
@@ -909,6 +946,7 @@ impl<'a> OnDisk<'a> {
             widgets,
             attention,
             delivery,
+            interfaces,
         } = config;
         let InferenceConfig {
             provider,
@@ -959,6 +997,16 @@ impl<'a> OnDisk<'a> {
                 content: *content,
                 link_base,
             },
+            interfaces: interfaces.slack.as_ref().map(|slack| InterfacesOnDisk {
+                slack: SlackOnDisk {
+                    installation: &slack.installation,
+                    team: &slack.team,
+                    bot_user: &slack.bot_user,
+                    bot_token: slack.bot_token.expose(),
+                    app_token: slack.app_token.expose(),
+                    paired: &slack.paired,
+                },
+            }),
         }
     }
 }

@@ -101,8 +101,9 @@ def open_agent(w: World, name: str) -> None:
 
 
 def questions(w: World, count: int) -> None:
-    name = f"{count} {'question' if count == 1 else 'questions'} waiting"
-    w.ui.click("button", name)
+    w.ui.click("button", f"For you, {count} {'question' if count == 1 else 'questions'}")
+    w.wait("For you offers Questions", lambda: w.ui.find("button", "Open Questions"))
+    w.ui.click("button", "Open Questions")
     w.wait("the Questions tray opens", lambda: w.ui.find("dialog", "Questions"))
 
 
@@ -429,6 +430,27 @@ SETTINGS_TABS = ("Host", "Provider", "Limits", "Permissions", "Machines", "Accou
 PLACES = ("Artifacts", "Calendar", "For you, 1 question")
 
 
+def holding_mod(w: World, held: bool) -> None:
+    w.ui.send("Input.dispatchKeyEvent", {"type": "keyDown" if held else "keyUp", "key": "Control",
+                                         "code": "ControlLeft", "windowsVirtualKeyCode": 17,
+                                         "modifiers": 2 if held else 0})
+
+
+def place(w: World, name: str) -> None:
+    ui = w.ui
+    ui.click("button", "More")
+    w.wait("the sidebar's menu opens", lambda: ui.find("menu", "More"))
+    groups = name == "Agents" and not ui.find("menuitem", name)
+    ui.click("menuitem", "Groups and agents" if groups else name)
+
+
+def agent_page(w: World, view: str) -> None:
+    ui = w.ui
+    ui.click("button", "Actions for ", exact=False)
+    w.wait(f"the agent's menu offers {view}", lambda: ui.find("button", view))
+    ui.click("button", view)
+
+
 def show(w: World, screen: str) -> None:
     ui = w.ui
     if screen == "Questions":
@@ -445,7 +467,7 @@ def show(w: World, screen: str) -> None:
         ui.click("menuitem", "New agent", exact=False)
         w.wait("the New agent dialog", lambda: ui.find("dialog", "New agent"))
     elif screen == "the Groups sheet":
-        ui.click("button", "Agents")
+        place(w, "Agents")
         w.wait("the Groups sheet opens", lambda: ui.find("dialog", "Groups and agents"))
     elif screen == "Search":
         ui.click("button", "Search")
@@ -475,7 +497,10 @@ def sweep(w: World, seen: dict[str, look.Verdict]) -> None:
     ui = w.ui
     open_agent(w, AGENT)
     for tab in AGENT_TABS:
-        ui.click("button", tab)
+        if tab == "Now":
+            ui.click("button", tab)
+        else:
+            agent_page(w, tab)
         measure(w, f"the agent's {tab} tab", "light", seen)
     ui.click("button", "Conversation")
     ui.click("button", "App settings")
@@ -485,9 +510,12 @@ def sweep(w: World, seen: dict[str, look.Verdict]) -> None:
         w.wait(f"the {tab} pane is shown", lambda: ui.find("tab", tab)[0].get("properties") is not None)
         measure(w, f"Settings, {tab}", "light", seen)
     dismiss(w)
-    for place in PLACES:
-        ui.click("button", place)
-        measure(w, f"{place.split(',')[0]} from the status bar", "light", seen)
+    for where in PLACES:
+        if where in ("Artifacts", "Calendar"):
+            place(w, where)
+        else:
+            ui.click("button", where)
+        measure(w, f"{where.split(',')[0]} from the status bar", "light", seen)
         ui.key("Escape")
         dismiss(w)
 
@@ -759,7 +787,7 @@ def scenario_scrollbars(w: World) -> None:
     no_unscripted(w)
 
 
-SETTINGS_SECTIONS = ("General",) + SETTINGS_TABS
+SETTINGS_SECTIONS = ("General", *SETTINGS_TABS, "Interfaces")
 SETTINGS_FRAMES = ((1280, 820), (900, 700))
 SETTINGS_PAGE = """
 (() => {
@@ -836,8 +864,8 @@ def scenario_settings(w: World) -> None:
         fits[f"{width}x{height}"] = {key: value for key, value in ui.evaluate(SETTINGS_PAGE).items()
                                      if key in ("navScrolls", "tabs", "tabsShown")}
         w.capture(f"Settings at {width}x{height}")
-    w.check("at 1280x820 and 900x700 the section list shows all thirteen sections without scrolling",
-            all(not f["navScrolls"] and f["tabs"] == 13 and f["tabsShown"] == 13 for f in fits.values()),
+    w.check("at 1280x820 and 900x700 the section list shows all fourteen sections without scrolling",
+            all(not f["navScrolls"] and f["tabs"] == 14 and f["tabsShown"] == 14 for f in fits.values()),
             observed=fits)
 
     ui.click("tab", "Appearance")
@@ -954,7 +982,7 @@ def scenario_settings(w: World) -> None:
             w.wait(f"Settings lays out at {width}x{height}", lambda: ui.evaluate(look.SETTLED))
             fit = ui.evaluate(SETTINGS_PAGE)
             crowded[f"{state} at {width}x{height}"] = {
-                "fits": not fit["navScrolls"] and fit["tabs"] == 13 and fit["tabsShown"] == 13,
+                "fits": not fit["navScrolls"] and fit["tabs"] == 14 and fit["tabsShown"] == 14,
                 "notices": fit["notices"], "expected": notices}
             w.capture(f"Settings with {state} at {width}x{height}")
 
@@ -982,7 +1010,7 @@ def scenario_settings(w: World) -> None:
     w.host.stop()
     w.wait("the page says the host cannot be reached", lambda: ui.find("button", "Retry"))
     crowd("the no-key banner, the host update notice and the unreachable host banner", 3)
-    w.check("with the no-key banner, then the host update notice, then the unreachable host banner showing, the section list still shows all thirteen sections without scrolling at 1280x820 and 900x700",
+    w.check("with the no-key banner, then the host update notice, then the unreachable host banner showing, the section list still shows all fourteen sections without scrolling at 1280x820 and 900x700",
             all(c["fits"] and c["notices"] == c["expected"] for c in crowded.values()), observed=crowded)
     ui.viewport(*look.FRAME)
     no_unscripted(w)
@@ -1835,7 +1863,7 @@ def scenario_routine(w: World) -> None:
     settled(w, 1)
     ui = w.ui
 
-    ui.click("button", "Routines")
+    agent_page(w, "Routines")
     w.wait("the Routines tab", lambda: ui.find("button", "Add a routine"))
     ui.click("button", "Add a routine")
     w.wait("the new routine form", lambda: ui.find("textbox", "Instruction"))
@@ -1911,7 +1939,7 @@ def scenario_routine(w: World) -> None:
             again[0] == 200 and len(routine_runs(w)) == 1
             and sum(1 for e in w.model.calls if INSTRUCTION in e["asked"]) == 1,
             observed={"answer": json.loads(again[1]), "fired": len(routine_runs(w))})
-    ui.click("button", "Routines")
+    agent_page(w, "Routines")
     row = w.wait("the routine is listed", lambda: ui.find("button", "Invoice watch When Billing reports", exact=False))
     ui.click("button", (row[0]["name"] or {})["value"])
     w.wait("the routine opens", lambda: ui.find("button", "Test run"))
@@ -2472,7 +2500,7 @@ ROSTER_GEOMETRY = """(() => {
     range.selectNodeContents(name);
     const text = range.getBoundingClientRect();
     const nameBox = name.getBoundingClientRect();
-    const statusBox = status.getBoundingClientRect();
+    const statusBox = status?.getBoundingClientRect();
     const clipped = name.scrollWidth > name.clientWidth || name.scrollHeight > name.clientHeight;
     const visible = clipped ? nameBox : text;
     const style = getComputedStyle(name);
@@ -2482,7 +2510,7 @@ ROSTER_GEOMETRY = """(() => {
     return {
       name: name.textContent.trim(), clipped, tooltip,
       lines: lines.size,
-      ownLine: nameBox.bottom <= statusBox.top + 1 && (!shortcut ||
+      ownLine: !statusBox || nameBox.bottom <= statusBox.top + 1 && (!shortcut ||
         (nameBox.bottom <= shortcut.top + 1 && statusBox.right <= shortcut.left + 1
           && statusBox.top < shortcut.bottom && shortcut.top < statusBox.bottom
           && Math.abs(nameBox.right - shortcut.right) <= 1)),
@@ -2490,7 +2518,7 @@ ROSTER_GEOMETRY = """(() => {
         && visible.width > 0 && visible.height > 0 && within(visible, nameBox)
         && within(visible, box) && within(visible, scroller.getBoundingClientRect())
         && within(visible, {left: 0, right: innerWidth, top: 0, bottom: innerHeight})
-        && !overlap(visible, statusBox)
+        && (!statusBox || !overlap(visible, statusBox))
         && rows.every(other => other === row || !overlap(visible, other.getBoundingClientRect()))
         && (!clipped || (style.webkitLineClamp === '2' && style.overflow === 'hidden')),
     };
@@ -2525,17 +2553,21 @@ def scenario_roster(w: World) -> None:
     w.wait("opening the first conversation clears its result", lambda: roster_status(w, AGENT) == "Idle")
     initial = [label(row) for row in roster_rows(w)]
     matches = [roster_entry(row, name) for row, name in zip(initial, names)]
+    hidden = ui.evaluate("[...document.querySelectorAll('.roster__agent:not(:hover, :focus-visible) kbd')]"
+                         ".filter(k => k.checkVisibility({visibilityProperty: true})).length")
+    holding_mod(w, True)
     shortcuts = ui.evaluate("""[...document.querySelectorAll('.roster__agent')].map(row => [
       row.getAttribute('aria-keyshortcuts'),
-      row.querySelector('kbd')?.checkVisibility() ? row.querySelector('kbd').textContent.trim() : null
+      row.querySelector('kbd')?.checkVisibility({visibilityProperty: true}) ? row.querySelector('kbd').textContent.trim() : null
     ])""")
+    holding_mod(w, False)
     w.check("each agent has one ordered row, with shortcuts only for the first nine",
-            all(matches) and all(m[1] == "Idle" for m in matches[1:])
+            all(matches) and all(m[1] == "Idle" for m in matches[1:]) and hidden == 0
             and len(shortcuts) == len(names)
             and all(key == f"Meta+{i} Control+{i}" and shown and shown.endswith(str(i))
                     for i, (key, shown) in enumerate(shortcuts[:9], 1))
             and shortcuts[9:] == [[None, None], [None, None]],
-            observed={"buttons": initial, "shortcuts": shortcuts})
+            observed={"buttons": initial, "shortcuts": shortcuts, "shownUnheld": hidden})
     w.check("the conversation has no Today destination or spare writing field",
             not ui.find("button", "Today") and not ui.find("region", "Today")
             and not ui.find("textbox", "What do you need?"),
@@ -2552,7 +2584,7 @@ def scenario_roster(w: World) -> None:
             [row for i, row in enumerate(current) if i != 9] ==
             [row for i, row in enumerate(initial) if i != 9]
             and current[9] == f"{asking}, Has a question"
-            and ui.find("log", f"Conversation with {names[1]}") and ui.find("button", "1 question waiting"),
+            and ui.find("log", f"Conversation with {names[1]}") and ui.find("button", "For you, 1 question"),
             observed=current, shot=True)
 
     readable = {}
@@ -3045,7 +3077,10 @@ def scenario_search(w: World) -> None:
     descriptions = {}
     for name in ("Search", "the command menu", "New agent", "the Groups sheet", "Artifacts", "Calendar", "For you"):
         if name in ("Artifacts", "Calendar", "For you"):
-            ui.click("button", name, exact=False)
+            if name == "For you":
+                ui.click("button", name, exact=False)
+            else:
+                place(w, name)
             w.wait(f"{name} opens", lambda: ui.find("dialog", name))
         else:
             show(w, name)
@@ -3377,7 +3412,7 @@ def scenario_firstgroup(w: World) -> None:
             observed=offer, shot=True)
     w.check("the crew offer adds no question, notification or For you entry of its own",
             len(outcomes(w)) == 1 and not w.host.scalar("SELECT count(*) FROM decisions")
-            and not ui.find("button", "1 question waiting"),
+            and not ui.find("button", "For you, 1 question"),
             observed={"outcomes": len(outcomes(w)), "decisions": w.host.scalar("SELECT count(*) FROM decisions")})
 
     ui.click("button", "Bring them in")
@@ -3816,7 +3851,7 @@ def scenario_taskmap(w: World) -> None:
                     "localStorage.getItem('guac.prefs') || '{}'), surface: '%s', look: 2})); location.reload()"
                     % surface)
         w.wait("the requested surface is shown", lambda: ui.evaluate(
-            "document.documentElement.dataset.surface") == surface and ui.find("button", "2 questions waiting"))
+            "document.documentElement.dataset.surface") == surface and ui.find("button", "For you, 2 questions"))
         open_agent(w, AGENT)
         w.wait("the pinned questions return", lambda: MAP_LEASE_ASK in card_text(w))
         if ui.find("dialog", "Questions"):
@@ -3947,7 +3982,7 @@ def room(w: World) -> dict:
 
 def holds_room(seen: dict) -> bool:
     return all(d["share"] >= .4 and d["tabsInHeader"] and d["title"] == "20px" and d["rowsAbove"] == 0
-               and not d["bar"] and d["footDate"] for d in seen.values())
+               and not d["bar"] and not d["footDate"] for d in seen.values())
 
 
 def scenario_room(w: World) -> None:
@@ -4116,7 +4151,6 @@ PHONE_FACTS = """(() => {
     tabs: { ...rect(tabs), lastEnd: lastTab },
     more: rect(document.querySelector('.pane__more')),
     strip: { ...rect(strip), first, last },
-    chip: rect(document.querySelector('.roster__questions')),
     picker: [...document.querySelectorAll('.roster__compact option')].map((o) => o.textContent).filter((t) => /\\((Ctrl|\u2318|\u2303)/.test(t)),
   };
 })()"""
@@ -4167,10 +4201,8 @@ def phone_faults(facts: dict, ordinary: bool) -> dict[str, list[str]]:
         called.append(f"the tabs have {tabs['right'] - tabs['left']:g}px to scroll in")
     if tabs["lastEnd"] > tabs["right"] + SCROLL_ROUNDING or tabs["right"] > facts["more"]["left"] + 0.5:
         called.append("the last tab cannot be scrolled clear of the edge")
-    strip, chip = facts["strip"], facts["chip"]
+    strip = facts["strip"]
     reach = []
-    if chip["right"] > strip["left"] + 0.5:
-        reach.append("the questions chip covers the strip")
     if strip["first"] < strip["left"] - 0.5 or strip["last"] > strip["right"] + 0.5:
         reach.append("an agent cannot be scrolled fully into view")
     return {"foot": row, "name": called, "strip": reach}
@@ -4224,7 +4256,7 @@ def phone_cell(w: World, seen: dict[str, list[str]], surface: str, size: tuple[i
     phone_screen(w, seen, cell, "For you")
     ui.key("Escape")
     w.wait("For you closes", lambda: not ui.evaluate("!!document.querySelector('.for-you')"))
-    ui.click("button", "Agents")
+    place(w, "Agents")
     w.wait("the Groups sheet opens", lambda: ui.find("dialog", "Groups and agents"))
     w.wait("the Groups sheet has finished moving", lambda: ui.evaluate(look.SETTLED))
     phone_screen(w, seen, cell, "the Groups sheet")
@@ -4240,7 +4272,7 @@ def phone_cell(w: World, seen: dict[str, list[str]], surface: str, size: tuple[i
 def asks(w: World, name: str, waiting: int) -> None:
     w.host.call("send_message", agentId=agent_id(w, name), text=MEASURE_FIX)
     w.wait(f"{name} has a question", lambda: roster_status(w, name) == "Has a question")
-    w.wait(f"{waiting} waiting", lambda: w.ui.find("button", f"{waiting} question{'s' if waiting > 1 else ''} waiting"))
+    w.wait(f"{waiting} waiting", lambda: w.ui.find("button", f"For you, {waiting} question{'s' if waiting > 1 else ''}"))
 
 
 def scenario_phone(w: World) -> None:
@@ -4281,16 +4313,18 @@ def scenario_phone(w: World) -> None:
     w.wait("a narrow window with a mouse is laid out as one column", lambda: ui.evaluate("innerWidth === 390")
            and ui.evaluate(look.SETTLED))
     pointer_settles(w, False)
-    mouse = ui.evaluate("[...document.querySelectorAll('.roster__agent kbd')].filter(k => k.checkVisibility()).length")
+    holding_mod(w, True)
+    mouse = ui.evaluate("[...document.querySelectorAll('.roster__agent kbd')].filter(k => k.checkVisibility({visibilityProperty: true})).length")
+    holding_mod(w, False)
 
     w.check("the foot row's items sit apart and inside the screen at every phone width, surface and question count",
             not seen["foot"], observed=len(seen["foot"]), detail=seen["foot"][:6] or None, stop=False)
     w.check("an agent's name is shown whole, or shortened no further than a readable width, with its tabs still reachable",
             not seen["name"], observed=len(seen["name"]), detail=seen["name"][:6] or None, stop=False)
-    w.check("no keyboard hint is drawn under touch emulation, and a narrow window with a mouse still draws them",
+    w.check("no keyboard hint is drawn under touch emulation, and a narrow window with a mouse still draws them while the modifier is held",
             not seen["hints"] and mouse > 0, observed={"touch": len(seen["hints"]), "mouse": mouse},
             detail=seen["hints"][:6] or None, stop=False)
-    w.check("the questions chip never covers the agent strip, and every agent scrolls fully into view",
+    w.check("every agent scrolls fully into view in the strip",
             not seen["strip"], observed=len(seen["strip"]), detail=seen["strip"][:6] or None, stop=False)
     w.check("the conversation, the Now tab, For you, the Groups sheet and the command menu fit every phone width",
             not seen["fit"], observed=len(seen["fit"]), detail=seen["fit"][:6] or None, stop=False)
@@ -4356,7 +4390,290 @@ def scenario_recall(w: World) -> None:
     no_unscripted(w)
 
 
+CALM_CAPS = {"the top bar": 3, "the sidebar header": 3, "the bottom-left corner": 2}
+
+CALM_COUNTS = """(() => {
+  const shown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
+  const clickable = 'button, a[href], select, input, textarea, summary, [role=button], [role=tab], [role=link], [tabindex]:not([tabindex="-1"])';
+  const named = (el) => (el.getAttribute('aria-label') || el.textContent).replace(/\\s+/g, ' ').trim();
+  const within = (selector) => {
+    const box = document.querySelector(selector);
+    return box ? [...box.querySelectorAll(clickable)].filter(shown).map(named) : null;
+  };
+  const sidebar = [...document.querySelectorAll('.app > .topbar, .roster')];
+  const waiting = sidebar.flatMap((box) => [...box.querySelectorAll('*')])
+    .filter((el) => (el.matches(clickable) || el.children.length === 0) && shown(el))
+    .filter((el) => /\\b\\d+ questions?\\b|questions? waiting|waiting on you/i.test(named(el)))
+    .filter((el, _, all) => !all.some((other) => other !== el && other.contains(el)))
+    .map(named);
+  const foot = document.querySelector('.composer__foot');
+  return {
+    "the top bar": within('.pane__header'),
+    "the sidebar header": within('.app > .topbar'),
+    "the bottom-left corner": within('.roster__foot'),
+    waiting,
+    hintLine: foot && shown(foot) ? foot.textContent.trim() : null,
+    composerHints: /to name an agent|next agent|\\bsearch\\b|Esc questions/i.test(
+      document.querySelector('.composer')?.textContent || ''),
+  };
+})()"""
+
+
+def calm_world(w: World) -> None:
+
+    def script(c: Call) -> Reply | None:
+        if c.speaker == AGENT and c.last_user.endswith(BOOK_FLIGHT):
+            return call("ask_operator", question=WHICH, options=["Early", "Late"])
+        return hello(c)
+
+    w.model.script = script
+    w.start()
+    w.ui.desktop(1280, 800)
+    first_run(w)
+    settled(w, 1)
+    write(w, AGENT, BOOK_FLIGHT)
+    w.wait("the question waits", lambda: w.ui.find("button", "Early") and w.ui.find("button", "For you, 1 question"))
+    w.wait("the window has finished moving", lambda: w.ui.evaluate(look.SETTLED))
+
+
+def scenario_calm(w: World) -> None:
+    calm_world(w)
+    ui = w.ui
+    counts = ui.evaluate(CALM_COUNTS)
+    w.check("the top bar has at most three things to click besides the agent's name",
+            counts["the top bar"] is not None and len(counts["the top bar"]) <= CALM_CAPS["the top bar"],
+            observed=counts["the top bar"], shot=True)
+    w.check("the sidebar header has at most three icons",
+            counts["the sidebar header"] is not None
+            and len(counts["the sidebar header"]) <= CALM_CAPS["the sidebar header"],
+            observed=counts["the sidebar header"])
+    w.check("the bottom-left corner has at most two things to click",
+            counts["the bottom-left corner"] is not None
+            and len(counts["the bottom-left corner"]) <= CALM_CAPS["the bottom-left corner"],
+            observed=counts["the bottom-left corner"])
+    w.check("the sidebar says once, without a menu, that a question is waiting",
+            counts["waiting"] == ["For you, 1 question"] and ui.on_screen("button", "For you, 1 question"),
+            observed=counts["waiting"])
+    asking_hint = counts["hintLine"]
+    open_agent(w, MARKET)
+    w.wait("the window has finished moving", lambda: ui.evaluate(look.SETTLED))
+    idle = ui.evaluate(CALM_COUNTS)
+    w.check("no permanent hint line sits under the composer",
+            idle["hintLine"] is None and not idle["composerHints"] and not counts["composerHints"]
+            and asking_hint == f"Tab to answer {AGENT}",
+            observed={"idle": idle["hintLine"], "asking": asking_hint}, shot=True)
+    no_unscripted(w)
+
+
+def from_command_menu(w: World, title: str) -> None:
+    ui = w.ui
+    ui.key("k", mod=True)
+    w.wait("the command menu opens", lambda: ui.find("dialog", "Command menu"))
+    ui.fill("textbox", "Command menu", title)
+    row = w.wait(f"the command menu lists {title}", lambda: [
+        node for node in ui.within("dialog", "Command menu", "button") if label(node).startswith(title)])
+    ui.press(row[0])
+
+
+def scenario_moved(w: World) -> None:
+    calm_world(w)
+    ui = w.ui
+    opened: dict[str, list[str]] = {}
+
+    for view in ("Memory", "Notebook", "Routines", "Profile"):
+        agent_page(w, view)
+        current = w.wait(f"{view} is the page shown", lambda: ui.evaluate(
+            "document.querySelector('.agent-tabs__list [aria-current=page]')?.textContent") == view)
+        opened[view] = ["click"] if current else []
+    ui.click("button", "Conversation")
+    w.wait("the conversation returns", lambda: ui.find("log", f"Conversation with {AGENT}"))
+    w.check("Memory, Notebook, Routines and Profile open from the agent's menu",
+            all(opened[view] for view in ("Memory", "Notebook", "Routines", "Profile")), observed=opened)
+
+    ui.click("button", f"Actions for {AGENT}")
+    w.wait("the agent's menu opens", lambda: ui.find("menu", AGENT))
+    model = ui.evaluate("document.querySelector('.menu .menu__model')?.textContent")
+    w.check("the model that was beside the tabs is named at the head of the agent's menu",
+            model == "Stand In", observed=model, shot=True)
+    ui.key("Escape")
+
+    def dialog(name: str, how: str) -> None:
+        w.wait(f"{name} opens by {how}", lambda: ui.find("dialog", name))
+        opened.setdefault(name, []).append(how)
+        dismiss(w)
+
+    for name in ("Artifacts", "Calendar"):
+        place(w, name)
+        dialog(name, "click")
+        from_command_menu(w, name)
+        dialog(name, "the command menu")
+    place(w, "Agents")
+    dialog("Groups and agents", "click")
+    w.check("Artifacts, Calendar and the Groups sheet open from the sidebar's menu and from the command menu",
+            opened.get("Artifacts") == opened.get("Calendar") == ["click", "the command menu"]
+            and opened.get("Groups and agents") == ["click"],
+            observed={name: opened.get(name) for name in ("Artifacts", "Calendar", "Groups and agents")})
+
+    place(w, "This host")
+    w.wait("Host settings open", lambda: ui.find("region", "Settings") and selected_tab(w) == ["Host"])
+    opened["This host"] = ["click"]
+    dismiss(w)
+    place(w, "Keyboard shortcuts")
+    w.wait("the shortcuts open", lambda: ui.find("region", "Settings") and selected_tab(w) == ["Shortcuts"])
+    dismiss(w)
+    ui.key("/", mod=True)
+    by_key = w.wait("the shortcut opens the shortcuts", lambda: ui.find("region", "Settings")
+                    and selected_tab(w) == ["Shortcuts"])
+    dismiss(w)
+    w.check("This host opens Host settings, and the shortcuts open from the menu and from their own keys",
+            opened["This host"] == ["click"] and bool(by_key), observed={"host": opened["This host"]})
+
+    place(w, "Add a quick action")
+    w.wait("the quick action form opens", lambda: ui.find("textbox", "Label"))
+    ui.fill("textbox", "Label", "Dates")
+    ui.choose("combobox", "When pressed", "Calendar")
+    ui.click("button", "Add to the sidebar")
+    w.wait("the quick action is on the sidebar", lambda: ui.find("button", "Dates"))
+    ui.click("button", "Done")
+    ui.click("button", "Dates")
+    w.wait("the quick action opens the calendar", lambda: ui.find("dialog", "Calendar"))
+    dismiss(w)
+    place(w, "Edit quick actions")
+    ui.click("button", "Remove Dates")
+    w.wait("the quick action comes off", lambda: not ui.find("button", "Dates"))
+    ui.click("button", "Done")
+    w.check("quick actions are added, run and removed from the sidebar's menu",
+            not ui.find("button", "Dates") and not ui.find("button", "Done"), observed=ui.names("menuitem"))
+
+    ui.press(ui.one("button", "More"))
+    w.wait("the sidebar's menu opens", lambda: ui.find("menu", "More"))
+    first = ui.focused()
+    ui.key("ArrowDown")
+    second = ui.focused()
+    ui.key("Escape")
+    w.wait("the menu closes", lambda: not ui.find("menu", "More"))
+    back = ui.focused()
+    w.check("the sidebar's menu is named, takes focus to its first entry, moves by arrow key and gives focus back",
+            first == ("menuitem", "Artifacts") and second == ("menuitem", "Calendar")
+            and back == ("button", "More"),
+            observed={"first": first, "second": second, "back": back})
+    no_unscripted(w)
+
+
+def scenario_interfaces(w: World) -> None:
+    from .slack import APP, BOT, USER
+    from .world import ROOT
+
+    slack = w.stand_in_slack()
+    w.secrets.extend([BOT, APP])
+    w.model.script = hello
+    w.start()
+    first_run(w)
+    settled(w, 1)
+    ui = w.ui
+    ui.viewport(1280, 820)
+    ui.click("button", "App settings")
+    ui.click("tab", "Interfaces")
+    w.wait("Slack is shown as off", lambda: ui.find("status", "") and "Off" in ui.text())
+    w.check("Slack starts off and makes no connection", not slack.calls and not w.host.call("interface_status")["enabled"],
+            observed={"off": True, "requests": len(slack.calls)}, shot=True)
+
+    ui.send("Browser.grantPermissions",
+            {"origin": w.host.origin, "permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"]},
+            session=False)
+    ui.click("button", "Copy manifest")
+    w.wait("the manifest was copied", lambda: ui.find("button", "Manifest copied"))
+    default_copy = ui.evaluate("navigator.clipboard.readText()", await_promise=True)
+    default = json.loads(default_copy)
+    ui.click("button", "Try the other manifest")
+    ui.click("button", "Copy manifest")
+    w.wait("the other manifest was copied", lambda: ui.find("button", "Manifest copied"))
+    fallback = json.loads(ui.evaluate("navigator.clipboard.readText()", await_promise=True))
+    ui.click("button", "Use the default manifest")
+    common = all(manifest["settings"]["socket_mode_enabled"] and
+                 manifest["settings"]["interactivity"]["is_enabled"] and
+                 manifest["settings"]["event_subscriptions"]["bot_events"] == ["message.im"] and
+                 manifest["features"]["app_home"]["messages_tab_enabled"] and
+                 not manifest["features"]["app_home"]["messages_tab_read_only_enabled"]
+                 for manifest in (default, fallback))
+    w.check("the default and alternate manifests can be copied", common and "agent_view" in default["features"]
+            and "agent_view" not in fallback["features"] and default_copy == (ROOT / "src/lib/slack/agent.json").read_text(),
+            observed={"socketMode": common, "default": "agent_view"})
+
+    ui.fill("textbox", "Bot token", BOT)
+    ui.fill("textbox", "App token", "xapp-verify-wrong")
+    ui.click("button", "Connect")
+    w.wait("Slack's refusal appears", lambda: "Slack refused the app token" in ui.text())
+    w.check("a refused token leaves Slack off", not w.host.call("interface_status")["enabled"] and not slack.greeted.is_set(),
+            observed={"staysOff": True})
+    ui.fill("textbox", "App token", APP)
+    ui.click("button", "Connect")
+    def shown_code() -> str | None:
+        status = w.host.call("interface_status")
+        code = status["pairingCode"] if status["connected"] else None
+        return code if code and re.fullmatch(r"[0-9]{6}", code) and code in ui.text() else None
+
+    first_code = w.wait("a connected app shows a six-digit pairing code", shown_code)
+    w.secrets.append(first_code)
+    ui.click("button", "New pairing code")
+    code = w.wait("the pane replaces the code", lambda: current if (current := shown_code()) != first_code else None)
+    w.secrets.append(code)
+    slack.pair(code)
+    w.wait("the pane shows the paired Slack user", lambda: f"Paired as {USER}" in ui.text() and "pair" in slack.acks)
+    settings = json.dumps(w.host.call("get_settings"))
+    status = w.host.call("interface_status")
+    incident = json.dumps(w.events) + settings + w.host.log_text() + ui.text()
+    w.check("pairing names the Slack user and keeps both tokens write-only",
+            status["pairedAs"]["user"] == USER and not status["pairingCode"] and all(token not in incident for token in (BOT, APP)),
+            observed={"user": USER, "writeOnly": True}, shot=True)
+
+    ui.click("button", "Disconnect")
+    w.wait("the connection form returns", lambda: ui.find("button", "Connect"))
+    saved = (w.host.root / "config/config.json").read_text()
+    w.check("Disconnect removes the tokens and returns the pane to off",
+            not w.host.call("interface_status")["enabled"] and all(token not in saved for token in (BOT, APP)),
+            observed={"off": True, "tokensRemoved": True}, shot=True)
+    no_unscripted(w)
+
+
 SCENARIOS: dict[str, Scenario] = {
+    "interfaces": Scenario(scenario_interfaces, "Connect a private Slack app from Settings, pair it by code and disconnect; "
+                           "a token Slack refuses leaves the pane off and is never saved.",
+    (
+        "Slack starts off and makes no connection",
+        "the default and alternate manifests can be copied",
+        "a refused token leaves Slack off",
+        "pairing names the Slack user and keeps both tokens write-only",
+        "Disconnect removes the tokens and returns the pane to off",
+        "every model call was one the scenario scripted",
+    )),
+
+    "calm": Scenario(scenario_calm, "On a fresh workspace with its default agents and one question waiting, at "
+                     "1280x800, the top bar, the sidebar header and the bottom-left corner stay within three, three "
+                     "and two things to click, the sidebar says once that a question waits and no hint line sits "
+                     "under the composer; a fourth control, a second waiting count or a permanent hint fails it.",
+    (
+        "the top bar has at most three things to click besides the agent's name",
+        "the sidebar header has at most three icons",
+        "the bottom-left corner has at most two things to click",
+        "the sidebar says once, without a menu, that a question is waiting",
+        "no permanent hint line sits under the composer",
+        "every model call was one the scenario scripted",
+    )),
+    "moved": Scenario(scenario_moved, "Everything taken off the main window still opens: the agent's pages and "
+                      "its model from its menu, Artifacts, Calendar, the Groups sheet, the host, the shortcuts and "
+                      "quick actions from the sidebar's menu, by click and by their keys; a place that no longer "
+                      "opens, or a menu a keyboard cannot work, fails it.",
+    (
+        "Memory, Notebook, Routines and Profile open from the agent's menu",
+        "the model that was beside the tabs is named at the head of the agent's menu",
+        "Artifacts, Calendar and the Groups sheet open from the sidebar's menu and from the command menu",
+        "This host opens Host settings, and the shortcuts open from the menu and from their own keys",
+        "quick actions are added, run and removed from the sidebar's menu",
+        "the sidebar's menu is named, takes focus to its first entry, moves by arrow key and gives focus back",
+        "every model call was one the scenario scripted",
+    )),
     "phone": Scenario(scenario_phone, "On a 360, 390 and 430 pixel phone, in paper and ink, with a short and a long "
                       "agent name and none, one and several questions waiting, the foot row's items never overlap, "
                       "the agent's name stays readable, no keyboard hint is drawn and the strip stays reachable; "
@@ -4364,8 +4681,8 @@ SCENARIOS: dict[str, Scenario] = {
     (
         "the foot row's items sit apart and inside the screen at every phone width, surface and question count",
         "an agent's name is shown whole, or shortened no further than a readable width, with its tabs still reachable",
-        "no keyboard hint is drawn under touch emulation, and a narrow window with a mouse still draws them",
-        "the questions chip never covers the agent strip, and every agent scrolls fully into view",
+        "no keyboard hint is drawn under touch emulation, and a narrow window with a mouse still draws them while the modifier is held",
+        "every agent scrolls fully into view in the strip",
         "the conversation, the Now tab, For you, the Groups sheet and the command menu fit every phone width",
         "every model call was one the scenario scripted",
     )),
@@ -4762,7 +5079,7 @@ SCENARIOS: dict[str, Scenario] = {
         "every model call was one the scenario scripted",
     )),
     "settings": Scenario(scenario_settings, "A person opens Settings from the gear as a page in the window, with the "
-                         "roster kept and a back control, and its thirteen sections listed without scrolling at "
+                         "roster kept and a back control, and its fourteen sections listed without scrolling at "
                          "1280 by 820 and 900 by 700; a section scrolls on its own with Save kept on screen, Escape, "
                          "the back control and Command-comma each return to where it was opened with the focus back, "
                          "the command menu opens every section straight to itself, and New agent, New group and a "
@@ -4771,7 +5088,7 @@ SCENARIOS: dict[str, Scenario] = {
                          "notice and the unreachable host banner showing.",
     (
         "the gear opens Settings as a full-width page with a back control, and no dialog",
-        "at 1280x820 and 900x700 the section list shows all thirteen sections without scrolling",
+        "at 1280x820 and 900x700 the section list shows all fourteen sections without scrolling",
         "a long section scrolls on its own, and the section list stays where it was",
         "with an unsaved change, Save stays on screen after scrolling to the end of a section",
         "Escape, the back control and Command-comma each return to where Settings was opened, with the focus where it was",
@@ -4780,7 +5097,7 @@ SCENARIOS: dict[str, Scenario] = {
         "New agent, New group and a group's settings fit a 900x700 window with their actions on screen",
         "the selected section has a fill of its own against the page and keeps its heavier weight",
         "with the no-key banner, then the host update notice, then the unreachable host banner showing, "
-        "the section list still shows all thirteen sections without scrolling at 1280x820 and 900x700",
+        "the section list still shows all fourteen sections without scrolling at 1280x820 and 900x700",
         "every model call was one the scenario scripted",
     )),
     "tabs": Scenario(scenario_tabs, "A person opens Settings from the keyboard, reaches the tab list in one Tab, "

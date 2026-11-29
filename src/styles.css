@@ -102,7 +102,6 @@
   --roster-w: 15.5rem;
   --roster-w-compact: 13.25rem;
   --roster-phone-card: 9.25rem;
-  --roster-phone-count: 5.5rem;
   --roster-phone-scroll: 7rem;
   --grail-w: min(4rem, 8vw);
   --grail-lip: 0.5rem;
@@ -131,7 +130,6 @@
   --frame-head-h: 3.5rem;
   --measure-turn: 42rem;
   --settings-nav-w: calc(11rem + var(--scrollbar-size));
-  --tabs-meta-share: 40%;
   --pane-name-share: 55%;
   --page: var(--sunken);
 
@@ -1961,13 +1959,6 @@ input[type="file"]::file-selector-button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.pane__meta {
-  margin: 0;
-  font-size: var(--type-meta);
-  color: var(--faint);
-  overflow-wrap: anywhere;
 }
 
 .pane__flag {
@@ -4512,13 +4503,6 @@ button.handoff__name:hover {
   white-space: nowrap;
 }
 
-.composer__keys {
-  font-size: var(--type-meta);
-  color: var(--faint);
-  white-space: nowrap;
-  flex: none;
-}
-
 .composer__foot b {
   font-weight: var(--weight-regular);
   color: var(--muted);
@@ -6525,6 +6509,21 @@ input[type="file"]:disabled {
   right: 100%;
 }
 
+.menu__item--keyed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5);
+}
+
+.menu__keys,
+.menu__count {
+  flex: none;
+  color: var(--faint);
+  font-size: var(--type-meta);
+  font-variant-numeric: tabular-nums;
+}
+
 .menu__detail {
   display: block;
   margin-top: var(--space-1);
@@ -7691,6 +7690,64 @@ button.artifacts__version[aria-pressed="true"] {
   font-weight: var(--weight-regular);
 }
 
+.slack-settings {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.slack-settings__head,
+.slack-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.slack-settings__head {
+  justify-content: space-between;
+}
+
+.slack-settings__head > *,
+.slack-settings__status,
+.slack-settings > .settings__lede {
+  margin: 0;
+}
+
+.slack-settings__steps {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-inline-start: var(--space-7);
+  list-style: decimal;
+  font-size: var(--type-ui);
+  line-height: var(--lead-ui);
+}
+
+.slack-settings__link {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: var(--space-1);
+}
+
+.slack-settings__form {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.slack-settings__form > * {
+  margin: 0;
+}
+
+.slack-settings__code {
+  font-size: var(--type-title);
+  font-weight: var(--weight-strong);
+  font-variant-numeric: tabular-nums;
+}
+
 .settings-rows {
   border: 1px solid var(--rule);
   border-radius: var(--radius-card);
@@ -8764,17 +8821,6 @@ button.artifacts__version[aria-pressed="true"] {
   border-top: 1px solid var(--rule);
 }
 
-.roster__day {
-  margin: 0;
-  padding: 0 var(--space-3);
-  color: var(--muted);
-  font-size: var(--type-support);
-}
-
-.roster__day-short {
-  display: none;
-}
-
 .roster__scroll {
   overflow: auto;
 }
@@ -8797,7 +8843,6 @@ button.artifacts__version[aria-pressed="true"] {
   list-style: none;
 }
 
-.roster__questions,
 .roster__agent {
   width: 100%;
   border: 0;
@@ -8810,19 +8855,6 @@ button.artifacts__version[aria-pressed="true"] {
   cursor: pointer;
 }
 
-.roster__questions {
-  height: var(--control-h);
-  padding-block: 0;
-  background: var(--sunken);
-  color: var(--attention);
-  overflow-wrap: anywhere;
-}
-
-.roster__questions:disabled {
-  color: var(--muted);
-  cursor: default;
-}
-
 .roster__agent {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -8830,7 +8862,6 @@ button.artifacts__version[aria-pressed="true"] {
   gap: var(--space-3);
 }
 
-.roster__questions:not(:disabled):hover,
 .roster__agent:hover,
 .roster__agent[aria-current="page"] {
   background: var(--control-tint);
@@ -8852,6 +8883,16 @@ button.artifacts__version[aria-pressed="true"] {
   font-size: var(--type-meta);
 }
 
+.roster__agent kbd {
+  visibility: hidden;
+}
+
+.roster__nav[data-keys] .roster__agent kbd,
+.roster__agent:hover kbd,
+.roster__agent:focus-visible kbd {
+  visibility: visible;
+}
+
 .roster__agent[data-status="Has a question"] .roster__status,
 .roster__agent[data-status="Needs attention"] .roster__status {
   color: var(--attention);
@@ -8868,6 +8909,21 @@ button.artifacts__version[aria-pressed="true"] {
 
   .roster__label {
     display: contents;
+  }
+
+  .roster__agent[data-status="Idle"] .roster__name {
+    grid-row: 1 / span 2;
+  }
+
+  .roster__agent[data-status="Idle"] kbd {
+    grid-row: 1 / span 2;
+    align-self: center;
+    padding-left: var(--space-3);
+    background: var(--rail-ground);
+  }
+
+  .roster__agent[data-status="Idle"]:is(:hover, [aria-current="page"]) kbd {
+    background: linear-gradient(var(--control-tint), var(--control-tint)), var(--rail-ground);
   }
 
   .roster__name {
@@ -8919,14 +8975,6 @@ button.artifacts__version[aria-pressed="true"] {
   .pane__header .agent-tabs__tab {
     padding-inline: var(--space-3);
   }
-
-  .roster__day-long {
-    display: none;
-  }
-
-  .roster__day-short {
-    display: inline;
-  }
 }
 
 @media (max-width: 40rem) {
@@ -8972,23 +9020,13 @@ button.artifacts__version[aria-pressed="true"] {
     align-items: center;
   }
 
-  .roster__foot .statusbar > *,
-  .roster__day {
+  .roster__foot .statusbar > * {
     flex: none;
   }
 
   .roster__foot .statusbar__host,
   .roster__foot .statusbar__place {
     padding-inline: var(--space-2);
-  }
-
-  .roster__questions {
-    align-self: center;
-    width: var(--roster-phone-count);
-    height: auto;
-    min-height: var(--control-h);
-    padding-block: var(--space-2);
-    font-size: var(--type-support);
   }
 
   .roster__scroll,
@@ -9366,6 +9404,7 @@ button.artifacts__version[aria-pressed="true"] {
 
 .statusbar__places {
   display: flex;
+  align-self: stretch;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
@@ -9385,8 +9424,7 @@ button.artifacts__version[aria-pressed="true"] {
 }
 
 @media (max-height: 32rem) {
-  .pane__kicker,
-  .pane__meta {
+  .pane__kicker {
     display: none;
   }
 }
@@ -9458,22 +9496,6 @@ button.artifacts__version[aria-pressed="true"] {
   padding: 0 var(--space-4);
 }
 
-.agent-tabs__count {
-  color: var(--faint);
-  font-size: var(--type-meta);
-  font-variant-numeric: tabular-nums;
-}
-
-.pane__header .pane__meta {
-  flex: 1 1 0;
-  min-width: 0;
-  text-align: end;
-  max-width: var(--tabs-meta-share);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .pane__scroll[hidden] {
   display: none;
 }
@@ -9490,6 +9512,29 @@ button.artifacts__version[aria-pressed="true"] {
 }
 
 .statusbar__place:hover {
+  background: var(--sunken);
+  color: var(--text);
+}
+
+.statusbar__more {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background var(--tempo-tap) var(--ease), color var(--tempo-tap) var(--ease);
+}
+
+.statusbar__more:hover,
+.statusbar__more[aria-expanded="true"] {
   background: var(--sunken);
   color: var(--text);
 }
@@ -9535,8 +9580,7 @@ button.artifacts__version[aria-pressed="true"] {
     padding: 0 var(--space-5);
   }
 
-  .app[data-page="agent"] .pane__about,
-  .pane__header .pane__meta {
+  .app[data-page="agent"] .pane__about {
     display: none;
   }
 
@@ -9585,6 +9629,11 @@ button.artifacts__version[aria-pressed="true"] {
 
   .statusbar__place {
     min-height: var(--control-touch);
+  }
+
+  .statusbar__more {
+    width: var(--control-touch);
+    height: var(--control-touch);
   }
 }
 
@@ -10012,13 +10061,8 @@ button.artifacts__version[aria-pressed="true"] {
   }
 }
 
-@media (max-width: 27rem) {
-  .roster__day {
-    display: none;
-  }
-}
-
 @media (hover: none) and (pointer: coarse) {
+  .menu__keys,
   .rail__key,
   .palette__key,
   .desk__key,

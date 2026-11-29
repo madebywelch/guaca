@@ -22,7 +22,8 @@ listed under For you; the token is never in the log; the Host panel says the
 space is updated for you and offers no update; the space's browser, run as
 `create` configures its Machine on a network holding only it and the host,
 gives an agent the page it asked for, cannot reach the host's port or volume,
-and answers nothing but the host; the token can be read
+and answers nothing but the host; a space created without a browser refuses
+an agent's browser request and its turn ends promptly; the token can be read
 and checked from inside the machine the way space.sh does it; and after the
 container is replaced on the same volume, as update does, the work is still
 there. Evidence goes to src-tauri/target/verify/evidence/space/.
@@ -90,8 +91,11 @@ def docker(*args: str, check: bool = True, env: dict | None = None, stdin: str |
     return done.stdout.strip()
 
 
-def machine_config(app: str = NAME) -> dict:
-    done = subprocess.run(["bash", str(HERE / "space.sh"), "create", NAME, STAND_IN, "--dry-run"],
+def machine_config(app: str = NAME, without_browser: bool = False) -> dict:
+    args = ["bash", str(HERE / "space.sh"), "create", NAME, STAND_IN, "--dry-run"]
+    if without_browser:
+        args.append("--no-browser")
+    done = subprocess.run(args,
                           capture_output=True, text=True,
                           env={**{k: v for k, v in os.environ.items() if not k.startswith(("FLY_", "GUACA_"))},
                                "FLY_API_HOSTNAME": "http://127.0.0.1:9",
@@ -339,11 +343,13 @@ class SpaceHost:
 
 class SpaceWorld(World):
 
-    def __init__(self, image: str, config: dict, browser_image: str, browser_config: dict) -> None:
-        super().__init__("space", 1, EVIDENCE)
+    def __init__(self, image: str, config: dict, browser_image: str) -> None:
+        super().__init__("space", 1 if browser_image else 2, EVIDENCE)
         self.host = SpaceHost(image, config, self.evidence)
-        self.space_browser = SpaceBrowser(browser_image, browser_config, config["env"]["GUACA_BROWSER"])
-        self.host.browser_network = self.space_browser.network
+        self.space_browser = None
+        if browser_image:
+            self.space_browser = SpaceBrowser(browser_image, machine_config(BROWSER_APP), config["env"]["GUACA_BROWSER"])
+            self.host.browser_network = self.space_browser.network
         self.door = ModelDoor(self.model.base, self.host.network)
         self.front = 0
 
@@ -418,9 +424,8 @@ def mac_app(world: SpaceWorld) -> dict:
     }
 
 
-def prove(world: SpaceWorld, config: dict) -> None:
-    host = world.host
-    w = world
+def start_space(w: SpaceWorld) -> None:
+    host = w.host
     docker("network", "create", host.network)
     docker("volume", "create", host.volume)
     owner = docker("run", "--rm", "--user", "0", "--entrypoint", "stat",
@@ -428,14 +433,20 @@ def prove(world: SpaceWorld, config: dict) -> None:
     w.check("the volume starts owned by root, as a fresh Fly volume does", owner == "root", owner)
     docker("run", "-d", "--name", f"{RUN}-front", "--network", host.network, "-p", "127.0.0.1::443", CADDY,
            "caddy", "reverse-proxy", "--from", ORIGIN, "--to", "guacad:8787", "--internal-certs")
-    world.front = int(docker("port", f"{RUN}-front", "443/tcp").splitlines()[0].rsplit(":", 1)[1])
-    w.model.base = world.door.open(host.image)
-    world.space_browser.start()
+    w.front = int(docker("port", f"{RUN}-front", "443/tcp").splitlines()[0].rsplit(":", 1)[1])
+    w.model.base = w.door.open(host.image)
+    if w.space_browser:
+        w.space_browser.start()
 
     scenario_firstplan(w)
 
+
+def prove(w: SpaceWorld) -> None:
+    host = w.host
+    config = host.config
+    start_space(w)
     w.check(f"the space answered /health within {HEALTHY_WITHIN}s of starting", host.healthy_after <= HEALTHY_WITHIN,
-            observed=round(host.healthy_after, 2))
+            observed=round(host.healthy_after, 2), stop=False)
     user = docker("exec", host.container, "sh", "-c",
                   "for p in /proc/[0-9]*; do [ \"$(cat $p/comm 2>/dev/null)\" = guacad ] && stat -c %U $p && break; done")
     data_owner = docker("exec", host.container, "stat", "-c", "%U", config["mounts"][0]["path"])
@@ -444,11 +455,11 @@ def prove(world: SpaceWorld, config: dict) -> None:
     sock = docker("exec", host.container, "sh", "-c", "test -S /var/run/docker.sock && echo yes || echo no")
     w.check("there is no Docker socket in the space", sock == "no", sock)
 
-    code, _ = front_door(world, "/v1/call", "not-" + secrets.token_hex(8), json.dumps({"name": "capabilities"}))
-    session, _ = front_door(world, "/v1/auth/session", "not-" + secrets.token_hex(8), "{}")
+    code, _ = front_door(w, "/v1/call", "not-" + secrets.token_hex(8), json.dumps({"name": "capabilities"}))
+    session, _ = front_door(w, "/v1/auth/session", "not-" + secrets.token_hex(8), "{}")
     w.check("a wrong token is refused at the front door", code == 401 and session in (401, 403),
             observed={"call": code, "session": session})
-    code, said = front_door(world, "/health", "", None)
+    code, said = front_door(w, "/health", "", None)
     w.check("/health answers at the space's https address", code == 200 and '"ok"' in said, observed=code)
 
     cookies = w.ui.send("Network.getCookies", {"urls": [ORIGIN + "/"]})["cookies"]
@@ -461,7 +472,7 @@ def prove(world: SpaceWorld, config: dict) -> None:
             and w.ui.evaluate("location.origin") == ORIGIN, observed={"events": len(w.events)})
     w.check("the token is out of the address bar", "#token" not in (w.ui.evaluate("location.href") or ""))
 
-    seen_by_app = mac_app(world)
+    seen_by_app = mac_app(w)
     w.check("the Mac app's remote-host calls from tauri://localhost are admitted at the fly.dev address, and only with the token",
             seen_by_app["allowsApp"] and seen_by_app["preflight"].split(" ")[1] in ("200", "204")
             and " 200" in seen_by_app["call"]
@@ -478,7 +489,7 @@ def prove(world: SpaceWorld, config: dict) -> None:
     w.check("the token is never written to the space's log", host.token not in host.logs(),
             observed=[line for line in host.logs().splitlines() if "invitation" in line][:1])
 
-    status = json.loads(front_door(world, "/v1/host", host.token)[1] or "{}")
+    status = json.loads(front_door(w, "/v1/host", host.token)[1] or "{}")
     w.check("the host says it is a space with no updater", status == {"managed": False, "space": True},
             observed=status)
     menu_section(w, "Host")
@@ -509,13 +520,50 @@ def prove(world: SpaceWorld, config: dict) -> None:
             agents_after == agents_before and still >= 2 and "#token" not in (w.ui.evaluate("location.href") or ""),
             observed={"agentsBefore": agents_before, "agentsAfter": agents_after, "outcomes": still}, shot=True)
     w.check(f"the replaced container answered /health within {HEALTHY_WITHIN}s",
-            host.healthy_after <= HEALTHY_WITHIN, observed=round(host.healthy_after, 2))
+            host.healthy_after <= HEALTHY_WITHIN, observed=round(host.healthy_after, 2), stop=False)
     w.check("the replaced container's log has no token either", host.token not in host.logs())
+
+
+def prove_without_browser(w: SpaceWorld) -> None:
+    start_space(w)
+    host = w.host
+    capabilities = host.call("capabilities")
+    w.check("the space offers no browser of its own", capabilities.get("localBrowser") is False,
+            observed=capabilities)
+    agent = host.scalar("SELECT id FROM agents WHERE name = ?", "Product Manager")
+    try:
+        host.call("give_agent_browser", id=agent)
+        given = "given"
+    except Failed as error:
+        given = str(error)
+    seen: list[str] = []
+
+    def script(c):
+        if c.last_user == "ping":
+            return say("pong")
+        if c.last.get("role") == "tool":
+            seen.append(c.tool_results()[-1] if c.tool_results() else "")
+            return say("I could not open a browser here.")
+        if "Open the page" in c.last_user:
+            return call("browse", action="open", url=SCRIPTED_PAGE)
+        return None
+
+    w.model.script = script
+    began = time.monotonic()
+    host.call("send_message", agentId=agent, text=f"Open the page {SCRIPTED_PAGE} and tell me its title.",
+              idempotencyKey=secrets.token_hex(8))
+    settled(w, 2, "the turn that asked for a browser settles")
+    took = time.monotonic() - began
+    tool_said = seen[-1] if seen else ""
+    w.check("an agent that asks for a browser is told in plain words there is none, and its turn ends promptly",
+            ("no browser" in tool_said or "Kernel" in tool_said or "browser" in given.lower()) and took < 30,
+            observed={"giveBrowser": given[:200], "toolResult": tool_said[:300], "seconds": round(took, 1)})
 
 
 def the_browser(w: SpaceWorld) -> None:
     host = w.host
     browser = w.space_browser
+    assert browser is not None
     capabilities = host.call("capabilities")
     w.check("the space offers a browser of its own", capabilities.get("localBrowser") is True, observed=capabilities)
     agent = host.scalar("SELECT id FROM agents WHERE name = ?", "Product Manager")
@@ -585,7 +633,7 @@ def shell_snippet(name: str) -> str:
     return shlex.split(line.split("=", 1)[1])[0]
 
 
-def cleanup(world: SpaceWorld | None) -> None:
+def cleanup() -> None:
     for name in (f"{RUN}-guacad", f"{RUN}-front", f"{RUN}-model", f"{RUN}-browser", f"{RUN}-stranger"):
         docker("rm", "-f", "-v", name, check=False)
     docker("volume", "rm", "-f", f"{RUN}-data", check=False)
@@ -1179,6 +1227,26 @@ def live_main(name: str, probe_network: bool = True, browser: bool = True, agent
     return 0 if all(step["pass"] for step in steps) else 1
 
 
+def prove_docker(image: str, browser_image: str) -> tuple[SpaceWorld, bool]:
+    world = SpaceWorld(image, machine_config(without_browser=not browser_image), browser_image)
+    failed = False
+    try:
+        if browser_image:
+            prove(world)
+        else:
+            prove_without_browser(world)
+    except Exception as error:
+        print(redact(f"FAILED: {error}", world.hidden), file=sys.stderr)
+        failed = True
+    finally:
+        try:
+            world.close()
+        finally:
+            cleanup()
+    (world.evidence / "steps.json").write_text(json.dumps(world.steps, indent=1))
+    return world, failed
+
+
 def main() -> int:
     if "-h" in sys.argv or "--help" in sys.argv:
         print(USAGE)
@@ -1200,26 +1268,14 @@ def main() -> int:
         print("Set BROWSER_IMAGE to the browser image to prove beside it, such as BROWSER_IMAGE=guaca-browser:abc1234 "
               "built from deploy/browser.", file=sys.stderr)
         return 2
-    config = machine_config()
-    world = SpaceWorld(image, config, browser_image, machine_config(BROWSER_APP))
-    failed = None
-    try:
-        prove(world, config)
-    except Exception as error:
-        failed = error
-    finally:
-        try:
-            world.close()
-        finally:
-            cleanup(world)
-    report = {"image": image, "steps": world.steps, "evidence": str(world.evidence),
+    world, failed = prove_docker(image, browser_image)
+    without_browser, failed_without_browser = prove_docker(image, "")
+    steps = world.steps + without_browser.steps
+    report = {"image": image, "steps": steps, "evidence": str(world.evidence),
+              "withoutBrowserEvidence": str(without_browser.evidence),
               "healthySeconds": round(world.host.healthy_after, 2)}
-    (world.evidence / "steps.json").write_text(json.dumps(world.steps, indent=1))
-    print(redact(json.dumps(report, indent=1), [world.host.token]))
-    if failed:
-        print(redact(f"FAILED: {failed}", [world.host.token]), file=sys.stderr)
-        return 1
-    return 0 if all(step["pass"] for step in world.steps) else 1
+    print(redact(json.dumps(report, indent=1), [world.host.token, without_browser.host.token]))
+    return 0 if not (failed or failed_without_browser) and all(step["pass"] for step in steps) else 1
 
 
 if __name__ == "__main__":

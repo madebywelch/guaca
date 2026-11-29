@@ -15,6 +15,7 @@ pub mod engine;
 pub mod eval;
 pub mod files;
 pub mod host;
+pub mod interfaces;
 pub mod ipc;
 pub mod kernel;
 pub mod llm;
@@ -24,6 +25,7 @@ pub mod notebook;
 #[cfg(feature = "desktop")]
 pub mod notifications;
 pub mod oauth;
+pub mod operator;
 pub mod pickup;
 pub mod plugins;
 #[cfg(any(test, feature = "probe"))]

@@ -40,6 +40,7 @@ import { PLACE_LABELS } from "./lib/menu";
 import { FEED_COALESCE_MS, presenceOf, presenceReporter, samePresence } from "./lib/menubar";
 import { catchUp, deliver, land } from "./lib/notify";
 import { heldStart, holdStart, readFirstTask } from "./lib/onboarding";
+import { answeredBy } from "./lib/profile";
 import { inferenceOf, providerFor } from "./lib/providers";
 import { numbered, stepped } from "./lib/rail";
 import { useRuntime } from "./lib/runtime";
@@ -466,7 +467,6 @@ export default function App() {
 
   const windowActions: WindowActionsProps = {
     onSearch: () => setSearching(true),
-    onGroups: () => setShowGroups(true),
     onSettings: () => openSettings(),
     onNewAgent: () => setEditing("new"),
     onNewGroup: () => setEditingGroup("new"),
@@ -540,8 +540,13 @@ export default function App() {
       {showRoster && (
         <ConversationRoster
           onOpen={openConversation}
-          onQuestions={openQuestions}
-          foot={<StatusBar onOpen={openPlace} onMessage={sendFromBar} />}
+          foot={
+            <StatusBar
+              onOpen={openPlace}
+              onMessage={sendFromBar}
+              onGroups={() => setShowGroups(true)}
+            />
+          }
         />
       )}
 
@@ -641,6 +646,12 @@ export default function App() {
             groups.find((group) => group.id === menu.agent.groupId)?.inference.provider ??
             settings?.provider
           }
+          runs={answeredBy(
+            allAgents.find((agent) => agent.id === menu.agent.id) ?? menu.agent,
+            groups.find((group) => group.id === menu.agent.groupId),
+            settings,
+          )}
+          onView={menu.agent.id === selected ? setAgentView : undefined}
           onClose={() => setMenu(null)}
           onEditProfile={(agent) => setEditing(agent)}
           onTogglePin={(agent) => void onAgent(() => api.setAgentPinned(agent.id, !agent.pinned))}
@@ -708,7 +719,13 @@ export default function App() {
       {orderedDialogs.map((dialog) => {
         switch (dialog) {
           case "forYou":
-            return <ForYou key={dialog} onClose={() => showForYou(false)} />;
+            return (
+              <ForYou
+                key={dialog}
+                onClose={() => showForYou(false)}
+                onQuestions={() => void openQuestions()}
+              />
+            );
           case "agentEditor":
             return (
               editing && (

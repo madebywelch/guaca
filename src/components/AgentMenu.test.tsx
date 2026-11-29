@@ -3,7 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { AgentCard, Group, Provider } from "../lib/types";
 import { aGroup } from "../test-fixtures";
-import { AgentMenu } from "./AgentMenu";
+
+vi.mock("../lib/ipc", () => ({
+  api: {
+    agentRoutines: async () => [{ id: "r1" }, { id: "r2" }],
+    agentNotebook: async () => [],
+  },
+}));
+
+const { AgentMenu } = await import("./AgentMenu");
 
 function card(over: Partial<AgentCard> = {}): AgentCard {
   return {
@@ -77,6 +85,42 @@ describe("AgentMenu", () => {
     open(card({ lifecycle: "paused" }));
     expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+  });
+
+  it("holds the agent's other pages when it is opened over that agent's page, with the model it runs", async () => {
+    const onView = vi.fn();
+    const onClose = vi.fn();
+    const noop = vi.fn();
+    render(
+      <AgentMenu
+        target={{ agent: card({ model: "verify/stand-in" }), x: 40, y: 40 }}
+        groups={[]}
+        provider="compatible"
+        runs="Stand In"
+        onView={onView}
+        onClose={onClose}
+        onEditProfile={noop}
+        onTogglePin={noop}
+        onTogglePause={noop}
+        onDuplicate={noop}
+        onClearHistory={noop}
+        onDelete={noop}
+        onMoveToGroup={noop}
+      />,
+    );
+    expect(screen.getByText("Stand In")).toBeTruthy();
+    expect(screen.queryByText("verify/stand-in")).toBeNull();
+    for (const name of ["Memory", "Notebook", "Routines", "Profile"])
+      expect(screen.getByRole("button", { name })).toBeTruthy();
+    expect((await screen.findByText("2")).closest("button")?.textContent).toBe("Routines2");
+    fireEvent.click(screen.getByRole("button", { name: "Memory" }));
+    expect(onView).toHaveBeenCalledWith("memory");
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("offers no page of an agent it was not opened over", () => {
+    open(card());
+    expect(screen.queryByRole("button", { name: "Memory" })).toBeNull();
   });
 
   it("names the model, which is what you come here to check", () => {

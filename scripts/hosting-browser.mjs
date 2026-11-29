@@ -292,7 +292,12 @@ try {
     const shot=await cdp("Page.captureScreenshot",{format:"png"},session);
     await writeFile(path.join(process.env.GUACA_BROWSER_SHOTS,`${name}.png`),Buffer.from(shot.data,"base64"));
   };
-  const pageTab = (label) => `.agent-tabs__tab:nth-child(${["Now","Conversation"].indexOf(label)+1})`;
+  const pageTab = (label) => `.agent-tabs__tab:nth-child(${["Conversation","Now"].indexOf(label)+1})`;
+  const place = async (pattern) => {
+    await tap(".statusbar__more");
+    await until(() => evaluate("!!document.querySelector('.menu [role=menuitem]')"), "the sidebar's menu opens by touch");
+    await evaluate(`[...document.querySelectorAll('.menu [role=menuitem]')].find((n) => ${pattern}.test(n.textContent.trim())).click()`);
+  };
   const box = (selector) => evaluate(`(() => { const r=document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect(); return r ? {left:r.left,right:r.right,top:r.top,bottom:r.bottom,height:r.height} : null; })()`);
   const rosterClear = async (where) => {
     await fits(".roster");
@@ -342,7 +347,7 @@ try {
     await until(() => evaluate("!!document.querySelector('.menu')"), "agent actions open by touch");
     await fits(".menu");
     await evaluate("document.querySelector('.menu__scrim').click()");
-    await tap('.topbar__places button[aria-label="Groups and agents"], .topbar__places button[aria-label="Agents"]');
+    await place("/^(Groups and agents|Agents)$/");
     await until(() => evaluate("!!document.querySelector('.sheet')"), "the Groups sheet opens");
     await delay(400);
     await fits(".sheet");
@@ -352,12 +357,12 @@ try {
     await shoot(`chats-${width}`);
     await tap(".sheet__head button");
     await until(() => evaluate("!document.querySelector('.sheet')"), "the Groups sheet closes by its own button");
-    await tap('.topbar__places button[aria-label="Groups and agents"], .topbar__places button[aria-label="Agents"]');
+    await place("/^(Groups and agents|Agents)$/");
     await until(() => evaluate("document.querySelectorAll('.sheet .agent-row').length === 2"), "both agents are on the Groups sheet");
     await tap(".sheet .agent-row__name", "Browser check reviewer");
     await until(() => showingAgent("Browser check reviewer"), "touch opens the other conversation");
     assert.equal(await evaluate("document.querySelector('.composer__input').value"), "", "the other agent does not get the draft");
-    await tapRole("button", "Groups and agents");
+    await place("/^(Groups and agents|Agents)$/");
     await until(() => byRole("dialog", "Groups and agents"), "the Groups sheet opens again");
     await tapRole("button", "Command menu");
     await until(async () => (await byRole("textbox", "Command menu"))?.properties?.some((p) => p.name === "focused" && p.value.value),
@@ -419,8 +424,9 @@ try {
     await tap(".topbar__back");
     await until(() => showingAgent("Browser check"), "Settings back returns to the conversation");
     if (width === 320) {
-      for (const [button,dialog] of [[".statusbar__places button:nth-child(1)",".dialog--artifacts"],[".statusbar__places button:nth-child(2)",".dialog--calendar"],[".statusbar__places button:nth-child(3)",".for-you"]]) {
-        await tap(button);
+      for (const [button,dialog] of [["/^Artifacts$/",".dialog--artifacts"],["/^Calendar$/",".dialog--calendar"],[".statusbar__places button:nth-child(1)",".for-you"]]) {
+        if (button.startsWith("/")) await place(button);
+        else await tap(button);
         await until(() => evaluate(`!!document.querySelector('${dialog}')`),`${dialog} opens`);
         await delay(250);
         await fits(dialog);
@@ -452,17 +458,19 @@ try {
   const draft = { groupId: group.id, name: "Browser check", avatar: "avocado", color: "#7ab55c", systemPrompt: "Answer briefly." };
   const routine = await call("create_routine", { agentId: agent.id, draft: { name: "Morning check", what: "Say good morning.", trigger: "every:86400", inSecs: null, skipIfWorking: false } });
   await call("update_agent", { id: agent.id, draft: { ...draft, model: "offline-test-with-a-long-dated-model-identifier-2026-11-16" } });
-  await until(() => evaluate("!!document.querySelector('.agent-tabs__count')"), "the routine count shows on its tab");
-  await until(() => evaluate("document.querySelector('.pane__header .pane__meta')?.textContent.includes('Long Dated')"), "the long model is in the caption");
+  await evaluate("document.querySelector('.pane__more').click()");
+  await until(() => evaluate("!!document.querySelector('.menu .menu__count')"), "the routine count shows beside Routines in the agent's menu");
+  await until(() => evaluate("document.querySelector('.menu .menu__model')?.textContent.includes('Long Dated')"), "the long model heads the agent's menu");
+  await fits(".menu");
+  await evaluate("document.querySelector('.menu__scrim').click()");
   for (const width of [1280, 900]) {
     await size(width, 900, false);
     await rosterClear(`the ${width}px conversation`);
     const row = await evaluate(`(() => {
       const list = document.querySelector('.agent-tabs__list'), edge = list.getBoundingClientRect().right;
       const tabs = [...list.querySelectorAll('.agent-tabs__tab')].map((n) => ({ text: n.textContent, right: n.getBoundingClientRect().right, cut: n.scrollWidth - n.clientWidth }));
-      return { edge, overflow: list.scrollWidth - list.clientWidth, tabs, caption: getComputedStyle(document.querySelector('.pane__header .pane__meta')).display };
+      return { edge, overflow: list.scrollWidth - list.clientWidth, tabs };
     })()`);
-    assert.notEqual(row.caption, "none", `the caption is drawn at ${width}: ${JSON.stringify(row)}`);
     assert.ok(row.overflow <= 1, `the tabs fit their row at ${width}: ${JSON.stringify(row)}`);
     for (const tab of row.tabs) assert.ok(tab.cut <= 1 && tab.right <= row.edge + 1, `"${tab.text}" is not cut at ${width}: ${JSON.stringify(row)}`);
     await shoot(`tabs-${width}`);

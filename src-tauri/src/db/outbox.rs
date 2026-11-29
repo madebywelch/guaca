@@ -248,10 +248,14 @@ impl Store {
         carried: Option<&[String]>,
         item: &Gathered,
         push: Option<&Said>,
+        notify: Option<&str>,
         now: i64,
     ) -> Result<Option<Delivery>, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(link) = notify {
+            super::operator::attention(&tx, id, carried.unwrap_or_default(), link)?;
+        }
         let target = serde_json::to_string(&item.target).expect("a target serializes");
         let gathered = carried.is_some();
         let offered = tx.execute(
@@ -405,6 +409,7 @@ impl Store {
         push: Option<&Said>,
         single: bool,
         expires: i64,
+        notify: &str,
         now: i64,
     ) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
@@ -416,6 +421,14 @@ impl Store {
             params![id, expires, now],
         )?;
         if settled > 0 {
+            let carried = {
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM outbox WHERE batch_id=?1 AND id<>?1 ORDER BY created_at,id",
+                )?;
+                let rows = stmt.query_map([id], |row| row.get(0))?;
+                rows.collect::<Result<Vec<String>, _>>()?
+            };
+            super::operator::attention(&tx, id, &carried, notify)?;
             if let Some(said) = push {
                 tx.execute(
                     "INSERT INTO outbox (id,kind,destination,dedup_key,group_id,agent_id,run_id,

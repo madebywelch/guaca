@@ -26,7 +26,13 @@ import { type AgentCard, errorMessage, type Outcome, type WorkDecision } from ".
 import { Desk } from "./Desk";
 import { Scrim } from "./Scrim";
 
-export function ForYou({ onClose }: { onClose: () => void }) {
+export function ForYou({
+  onClose,
+  onQuestions,
+}: {
+  onClose: () => void;
+  onQuestions?: () => void;
+}) {
   const decisions = useStore((state) => state.decisions);
   const refresh = useStore((state) => state.refreshDecisions);
   const error = useStore((state) => state.decisionError);
@@ -139,6 +145,18 @@ export function ForYou({ onClose }: { onClose: () => void }) {
             {forYouSummary(waiting, news.length, stalled.length)}{" "}
             {following.length > 0 ? `${following.length} in progress after your answer.` : ""}
           </p>
+          {onQuestions && pending.length + stuck.length > 0 && (
+            <button
+              type="button"
+              className="btn btn--compact"
+              onClick={() => {
+                onClose();
+                onQuestions();
+              }}
+            >
+              Open Questions
+            </button>
+          )}
           <nav className="for-you__tabs" aria-label="For you views">
             <button
               type="button"

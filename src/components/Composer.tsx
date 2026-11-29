@@ -19,7 +19,6 @@ import {
 import { fileUrl, previewKind, readableSize } from "../lib/files";
 import { focusWriting } from "../lib/focus";
 import { api, onFileDrop } from "../lib/ipc";
-import { FIND_KEY, keyOf } from "../lib/keybinds";
 import { applyMention, matchMentions, mentionAt, splitMentions } from "../lib/mentions";
 import { useLiveAgents, useStore } from "../lib/store";
 import { BEFORE_RELOAD, workspaceOrigin } from "../lib/transport";
@@ -645,30 +644,17 @@ export function Composer({
         </button>
       </div>
 
-      <div className="composer__foot">
-        <span className="hint">
-          {hint ?? (
-            <>
-              {waiting && (
-                <>
-                  <b>Tab</b> to answer {waiting.asker} ·{" "}
-                </>
-              )}
-              <b>@</b> to name an agent
-              {onQuestions && !text && files.length === 0 && (
-                <>
-                  {" "}
-                  · <b>Esc</b> questions
-                </>
-              )}
-            </>
-          )}
-        </span>
-        <span className="composer__keys">
-          {recipient && <>{keyOf("step")} next agent · </>}
-          {FIND_KEY} search
-        </span>
-      </div>
+      {(hint || waiting) && (
+        <div className="composer__foot">
+          <span className="hint">
+            {hint ?? (
+              <>
+                <b>Tab</b> to answer {waiting?.asker}
+              </>
+            )}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

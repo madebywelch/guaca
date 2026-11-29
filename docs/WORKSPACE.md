@@ -1162,24 +1162,25 @@ composer. The recipient is the agent whose channel is open, and selecting
 another recipient opens that agent's channel with the unsent draft. An @mention
 names an agent in the text; it does not change the recipient.
 
-The permanent row names the model that will answer and says that `@` names an
-agent. Its shortcut comes from `FIND_KEY` in `lib/keybinds.ts`, shared with the
-field's search row and the Groups sheet's search button.
-
-What it names is `runsOn(agent, group, settings)`: the model a turn will
-actually resolve, this agent's own over its group's over the app's, and "Claude
-subscription" where a plan is what answers. A row that showed the app's default
-would be a line about settings where the operator is being told who is going to
-answer.
+There is no permanent row under it. A line appears only while it says
+something about this moment: Tab to answer the agent that is asking, the
+mention list's keys, or Drop to attach. The keys that row used to list for
+every message (`@`, Escape, next agent, search) are in Settings, Shortcuts, which
+the sidebar's menu opens and Command / opens from anywhere.
 
 ## The window opens on a conversation
 
-The frame is one row of chrome. The sidebar's head holds the window's four
-actions (Search, Groups, the plus and App settings) and is the drag region
-beside the traffic lights on a Mac; the agent's header beside it is one row
-with the name on the title size, the tabs and the actions menu, and is a drag
-region too. The sidebar's foot holds the places, the quick actions, any pinned
-page, the host and today's date. There is no status bar under the work.
+The frame is one row of chrome, and it is kept to what a new owner needs on
+the first day: their agents, the conversation, and whether anything is waiting
+on them. The sidebar's head holds three actions (Search, the plus and App
+settings) and is the drag region beside the traffic lights on a Mac; the agent's
+header beside it is one row with the name on the title size, two tabs and the
+actions menu, and is a drag region too. The sidebar's foot holds For you with
+its count and one menu, plus any quick action or pinned page the owner put
+there. There is no status bar under the work, no date, and nothing says twice
+that a question is waiting. `scripts/verify.py calm` fails a fourth control in
+either head, a third in the foot, a second waiting count or a permanent hint
+under the composer.
 
 The sidebar lists every live agent by group, with a face, full name and status.
 Its order is the same as Command 1 to 9 and the command menu: pinned agents
@@ -1187,9 +1188,11 @@ first within each group, then the order the operator set. Activity never moves
 a row. Agents past nine remain in the scrollable list and can be opened by
 name or with the next and previous keys; only the numbers stop at nine. The
 sidebar is 248 px wide and uses 212 px at a 900 px window. At desktop widths,
-the name wraps to a second line if needed. The status and shortcut share the
-line below it. Only names that need more than two lines end in an ellipsis.
-The full name appears on hover.
+the name wraps to a second line if needed. The status shares the line below it,
+and only when it says something: an idle agent is just its name. The shortcut
+is drawn only while the row is hovered or focused, or while Command (Control
+elsewhere) is held. Only names that need more than two lines end in an
+ellipsis. The full name appears on hover.
 
 After the workspace is read, the opening conversation is the owner of the
 soonest-due question. A colleague's approval carries the same run ID as the
@@ -1272,9 +1275,12 @@ who helped when the host provides them.
 
 ## An agent's page is tabs, and opens on its conversation
 
-`ChannelView.tsx` heads the page with the agent, then a nav of tabs: Now,
-Conversation, Memory, Notebook, Routines and Skills. Conversation is the
-transcript and the composer. Every other tab draws the details page,
+`ChannelView.tsx` heads the page with the agent, then two tabs: Conversation,
+where the page lands, and Now, what the agent is doing while it works out of
+sight. Memory, Notebook, Routines and Profile are at the head of the agent's
+actions menu, the `…` at the end of the header; whichever of them is open is
+named beside the two tabs until the owner leaves it. Conversation is the
+transcript and the composer. Every other view draws the details page,
 `AgentPanel.tsx`, scrolled to its section: the profile at the head, the screens
 for Now, the routines, the working notes with the memory, and the notebook last.
 One page rather than a page per tab, because its order is its design, and a tab
@@ -1283,7 +1289,7 @@ per section would leave each one a page with one thing on it.
 The transcript is hidden rather than unmounted while another tab is drawn, so
 the composer keeps its draft and the transcript its place.
 
-The line beside the tabs names the model once, by the name a person reads
+The head of the actions menu names the model once, by the name a person reads
 (`modelName` in `lib/profile.ts` turns `anthropic/claude-sonnet-4.5` into Claude
 Sonnet 4.5). The id itself is on the profile, where someone copying it into a
 setting looks, and in the Model field of the agent's sheet. The composer's foot
@@ -1979,7 +1985,7 @@ also grew by a row every time something new became makeable, which is a footer
 that gets worse as the app gets better.
 
 Now there is one plus, `NewMenu`, and it lists what can be made. It is at the
-head of the sidebar between the people button and Settings, and the same menu heads the
+head of the sidebar between Search and Settings, and the same menu heads the
 Groups sheet beside the icon's pair. The cafeteria is on it too, though
 it spent a while in the footer as a place: nothing is ever left in it, and an
 operator goes in to come out with agents, so what it is for is making them.
@@ -2005,12 +2011,15 @@ matches by reference, so two arrows leave a listener behind on every open.
 ## The places are at the foot of the sidebar, and at the foot of the sheet
 
 Artifacts, Calendar and For you: the things in the app an operator goes to
-rather than makes, and which are not agent conversations. They head the
-sidebar's foot, a nav named "Places". For you carries its
-count, `forYouCount` in `lib/store.ts`, which the sheet's foot reads too, so the
-two never disagree about it. A place one of the operator's quick actions
-already opens is drawn once, as that action, rather than as two buttons with one
-name.
+rather than makes, and which are not agent conversations. The sidebar's foot, a
+nav named "Places", draws For you with its count, `forYouCount` in
+`lib/store.ts`, which the sheet's foot reads too, so the two never disagree
+about it. It is the one place in the sidebar that says a question is waiting.
+Beside it is one menu, More, which holds Artifacts, Calendar, the Groups sheet,
+quick actions, the host and the keyboard shortcuts. Artifacts, Calendar and the
+Groups sheet are in the command menu too. The host label comes back into the
+foot on its own while it needs the owner: a host on another build, or one that
+has stopped answering. `scripts/verify.py moved` opens each of them.
 
 The Groups sheet keeps its own foot of four: For you with the same count,
 Calendar with today's weekday, Artifacts, and Settings. It was a stack of links,
@@ -3121,10 +3130,9 @@ are exactly as worth stopping.
 ## The roster fits beside a narrow conversation
 
 At phone widths the roster sits above the conversation and scrolls sideways
-so the composer keeps its width. Names and statuses wrap, and the question count
-stays in reach beside the strip, never over it: it is a fixed neighbor of the
-scroller, so every agent can be swiped fully into view. Shortcuts sit under the
-names only where there is a keyboard. A touch screen, the same
+so the composer keeps its width. Names and statuses wrap, and every agent can be
+swiped fully into view. Shortcuts are drawn only where there is a keyboard,
+and there only while the modifier is held. A touch screen, the same
 `(hover: none) and (pointer: coarse)` the touch block keys on, draws no key hint
 anywhere: not in the strip, the Groups sheet or the command menu, while a narrow
 window with a mouse still does. Opening an agent brings its row into view
@@ -3134,9 +3142,8 @@ statuses, and keys without pushing the composer offscreen. The shortest
 viewports hide the footer and composer hints while the keyboard is up.
 
 The foot of the strip keeps the width of what is in it and scrolls sideways
-rather than shrink, because a row that shrinks below its children draws the host
-label into whatever follows. Below 27rem the date leaves it, since the three
-places and the host fill the row at 360 and 390 wide. In the agent's header the
+rather than shrink, because a row that shrinks below its children draws one
+item into whatever follows. In the agent's header the
 name keeps its width up to `--pane-name-share` of the header, and the tab list
 is what scrolls, so a name of ordinary length is never cut to a letter.
 `scripts/verify.py phone` holds all of it at 360, 390 and 430 wide.

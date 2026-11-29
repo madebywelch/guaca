@@ -7,7 +7,6 @@ import { useFollowBottom } from "../lib/follow";
 import { waitingLine } from "../lib/handoff";
 import { useShown } from "../lib/held";
 import { api } from "../lib/ipc";
-import { modelName, runsOn } from "../lib/profile";
 import { thoughtNow } from "../lib/reasoning";
 import { colleaguesOn, runningNote } from "../lib/running";
 import { type ChannelKey, useAgentLookup, useStore } from "../lib/store";
@@ -26,11 +25,10 @@ import {
   type AgentCard,
   type AgentId,
   type Envelope,
-  type Group,
   plainText,
   type RunId,
-  type Settings,
 } from "../lib/types";
+import { MENU_VIEWS } from "./AgentMenu";
 import { AgentPanel, type AgentSection } from "./AgentPanel";
 import { Composer } from "./Composer";
 import { CrewOffer } from "./CrewOffer";
@@ -46,14 +44,12 @@ import { HandoffRow, RefusedRow, WritingRow } from "./WireRow";
 
 export type AgentView = "conversation" | AgentSection;
 
-export const VIEWS: { view: AgentView; label: string }[] = [
-  { view: "now", label: "Now" },
+export const TABS: { view: AgentView; label: string }[] = [
   { view: "conversation", label: "Conversation" },
-  { view: "memory", label: "Memory" },
-  { view: "notebook", label: "Notebook" },
-  { view: "routines", label: "Routines" },
-  { view: "profile", label: "Profile" },
+  { view: "now", label: "Now" },
 ];
+
+export const VIEWS: { view: AgentView; label: string }[] = [...TABS, ...MENU_VIEWS];
 
 interface Props {
   channel: ChannelKey;
@@ -95,8 +91,6 @@ export function ChannelView({
 
   const agent = lookups.byId(channel);
   const crew = useStore((s) => s.groups.find((group) => group.id === agent?.groupId)?.name);
-  const group = useStore((s) => s.groups.find((entry) => entry.id === agent?.groupId));
-  const settings = useStore((s) => s.settings);
   const shownNow = useShown();
   const asking = shownNow.pending.some((one) => one.agentId === agent?.id);
   const question = waitingQuestion(shownNow.pending.filter((one) => one.agentId === agent?.id));
@@ -224,7 +218,6 @@ export function ChannelView({
               </p>
             </div>
             {onView && <AgentTabs agent={agent} view={view} onView={onView} />}
-            <p className="pane__meta">{answeredBy(agent, group, settings)}</p>
             {paused && <span className="pane__flag">Paused</span>}
             <button
               type="button"
@@ -834,58 +827,25 @@ function AgentTabs({
   view: AgentView;
   onView: (view: AgentView) => void;
 }) {
-  const counts = useTabCounts(agent.id);
+  const away = VIEWS.find((tab) => tab.view === view && !TABS.includes(tab));
   return (
     <nav className="agent-tabs__list" aria-label={`${agent.name}'s page`}>
-      {VIEWS.map((tab) => {
-        const count = counts[tab.view];
-        return (
-          <button
-            key={tab.view}
-            type="button"
-            className="agent-tabs__tab"
-            aria-current={tab.view === view ? "page" : undefined}
-            onClick={() => onView(tab.view)}
-          >
-            {tab.label}
-            {count ? (
-              <span className="agent-tabs__count" aria-hidden="true">
-                {count}
-              </span>
-            ) : null}
-          </button>
-        );
-      })}
+      {TABS.map((tab) => (
+        <button
+          key={tab.view}
+          type="button"
+          className="agent-tabs__tab"
+          aria-current={tab.view === view ? "page" : undefined}
+          onClick={() => onView(tab.view)}
+        >
+          {tab.label}
+        </button>
+      ))}
+      {away && (
+        <span className="agent-tabs__tab" aria-current="page">
+          {away.label}
+        </span>
+      )}
     </nav>
   );
-}
-
-function useTabCounts(agentId: AgentId): Partial<Record<AgentView, number>> {
-  const routines = useStore((s) => s.routineVersion[agentId]);
-  const notebook = useStore((s) => s.notebookVersion[agentId]);
-  const [counts, setCounts] = useState<Partial<Record<AgentView, number>>>({});
-  useEffect(() => {
-    let current = true;
-    setCounts({});
-    void Promise.allSettled([
-      Promise.resolve().then(() => api.agentRoutines(agentId)),
-      Promise.resolve().then(() => api.agentNotebook(agentId)),
-    ]).then(([listed, pages]) => {
-      if (!current) return;
-      setCounts({
-        routines: listed.status === "fulfilled" ? listed.value?.length : undefined,
-        notebook: pages.status === "fulfilled" ? pages.value?.length : undefined,
-      });
-    });
-    return () => {
-      current = false;
-    };
-  }, [agentId, routines, notebook]);
-  return counts;
-}
-
-function answeredBy(agent: AgentCard, group: Group | undefined, settings: Settings | null): string {
-  const runs = runsOn(agent, group, settings);
-  if (runs.model === "No model set" || runs.model === "Claude subscription") return runs.model;
-  return modelName(runs.model);
 }

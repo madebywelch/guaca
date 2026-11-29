@@ -116,6 +116,7 @@ pub async fn bind(settings: Settings) -> Result<Bound, String> {
         runtime.set_local_browser(local);
     }
     let state = Arc::new(AppState {
+        interfaces: booted.interfaces,
         runtime: runtime.clone(),
         secret: Some(Arc::from(settings.token.as_str())),
         menubar: Arc::new(|_presence| {}),
