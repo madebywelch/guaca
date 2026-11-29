@@ -22,6 +22,7 @@ import {
   webhookLine,
 } from "../lib/routine";
 import { relativeTime, useNow } from "../lib/time";
+import { desktop } from "../lib/transport";
 import {
   type AgentId,
   errorMessage,
@@ -107,6 +108,7 @@ export function RoutineDetail({ agentId, routineId, onBack }: Props) {
   const [address, setAddress] = useState<WebhookAddress | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyManually, setCopyManually] = useState(false);
   const now = useNow(30_000);
 
   const load = useCallback(async () => {
@@ -467,6 +469,10 @@ export function RoutineDetail({ agentId, routineId, onBack }: Props) {
                 onClick={() => {
                   const url = address.url;
                   if (!url) return;
+                  if (!desktop && window.isSecureContext === false) {
+                    setCopyManually(true);
+                    return;
+                  }
                   (secret === null ? api.revealWebhookSecret() : Promise.resolve(secret))
                     .then((shown) =>
                       navigator.clipboard.writeText(
@@ -480,6 +486,13 @@ export function RoutineDetail({ agentId, routineId, onBack }: Props) {
                 {copied ? "Copied" : "Copy"}
               </button>
             </div>
+            {copyManually && (
+              <p className="field__hint" role="status">
+                {secret === null
+                  ? "Choose Show secret, then select and copy the command above."
+                  : "Select and copy the command above."}
+              </p>
+            )}
             <span className="field__hint">
               The body, if there is one, reaches the agent under the instruction as data. Guaca
               calls nobody and polls nothing: whatever posts this is yours to wire.

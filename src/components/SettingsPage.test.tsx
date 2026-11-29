@@ -2144,6 +2144,23 @@ describe("sending to a phone", () => {
   const withPush = (delivery: DeliverySettings) => stored({ attention: everything, delivery });
   const status = () => document.querySelector(".push-status");
 
+  it("points to For you and phone notifications on plain HTTP", () => {
+    platform.desktop = false;
+    vi.stubGlobal("isSecureContext", false);
+    try {
+      open(withPush(NONE));
+      pane("Notifications");
+      fireEvent.click(screen.getByRole("button", { name: "Send a test notification" }));
+
+      expect(screen.getByRole("status").textContent).toBe(
+        "Browser notifications need HTTPS. Check For you for updates. You can also set up phone notifications below.",
+      );
+      expect(notifyOperator).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("is not drawn for a Host older than it", () => {
     open(stored({ attention: everything }));
     pane("Notifications");

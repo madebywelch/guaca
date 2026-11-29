@@ -14,6 +14,11 @@ const deleteRoutine = vi.fn<(id: string) => Promise<void>>();
 const webhookAddress = vi.fn<() => Promise<WebhookAddress>>();
 const revealWebhookSecret = vi.fn<() => Promise<string>>();
 
+vi.mock("../lib/transport", async (original) => ({
+  ...(await original<typeof import("../lib/transport")>()),
+  desktop: false,
+}));
+
 vi.mock("../lib/ipc", () => ({
   api: {
     agentRoutines: () => agentRoutines(),
@@ -77,6 +82,7 @@ describe("RoutineDetail", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it("shows the whole instruction, which the list deliberately does not", async () => {
@@ -365,6 +371,22 @@ describe("RoutineDetail", () => {
     await act(async () => vi.advanceTimersByTime(1));
     expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+  });
+
+  it("explains how to copy the command by hand on plain HTTP", async () => {
+    vi.stubGlobal("isSecureContext", false);
+    open({ trigger: "event:stripe/invoice.payment_failed", nextRunAt: null });
+
+    await screen.findByText(/curl -X POST/);
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+    expect(
+      screen.getByText("Choose Show secret, then select and copy the command above."),
+    ).toBeTruthy();
+    expect(revealWebhookSecret).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Show secret" }));
+    expect(await screen.findByText("Select and copy the command above.")).toBeTruthy();
+    expect(screen.getByText(/Authorization: Bearer s3cr3t-s3cr3t/)).toBeTruthy();
   });
 
   it("says why the line was not copied when the secret cannot be fetched", async () => {
