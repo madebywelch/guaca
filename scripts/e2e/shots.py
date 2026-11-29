@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -9,16 +10,15 @@ from .scenarios import between, open_agent, roster_status, said, settled, utc_ms
 from .world import EVIDENCE, STAND_IN_KEY, STAND_IN_MODEL, Call, Failed, Reply, World, call, held, say
 
 BRIEF = "the landing page has been slow since Friday. any idea why?"
-UPDATE = "I asked Pip to time both builds."
-PHONES = "is it just on phones?"
 FINDINGS = (
-    "Found it. Friday’s build shipped the full-size hero image.\n\n"
+    "Found it. Friday shipped the full-size hero. Pip timed both builds.\n\n"
     "- **Hero image:** 180 KB → 2.4 MB\n"
     "- **First paint on a phone:** 1.1 s → 3.8 s"
 )
 FIX = "ugh. can you fix it?"
-FIXED = "I resized the hero and lazy-loaded the other images. First paint is back to **1.2 s**."
+FIXED = "I resized the hero and lazy-loaded the rest. First paint is **1.2 s**."
 QUESTION = "Review the measure fix now, or wait for Monday's build?"
+ANSWERS = ["Review now", "Wait for Monday"]
 MEASURE = "Time first paint on a phone before and after Friday’s release."
 TIMINGS = "Phone first paint: 1.1 s before Friday, 3.8 s after."
 
@@ -58,7 +58,7 @@ def morning(w: World, library: Path, marlow: threading.Event) -> None:
         next_time.write_text(f"2026-06-16 09:{minute:02d}:{second:02d}\n")
         next_time.replace(clock)
 
-    lead, peer = threading.Event(), threading.Event()
+    peer = threading.Event()
     briefs = {
         "Noor": ("Did the delivery window change?", "It’s still between 11 and noon."),
         "Pip": ("How did the checkout page do?", "First paint held at 1.3 s on the test phone."),
@@ -70,16 +70,14 @@ def morning(w: World, library: Path, marlow: threading.Event) -> None:
         if c.speaker == "Dara":
             if c.last_user.endswith(BRIEF):
                 if c.tool_results():
-                    return held(lead, say(UPDATE))
+                    return say("")
                 return call("send_message", to=["Pip"], text=MEASURE, intent="work")
             if TIMINGS in c.last_user:
                 return say(FINDINGS)
-            if c.last_user.endswith(PHONES):
-                return say("Desktop is slower too, but the phone takes the biggest hit.")
             if c.last_user.endswith(FIX):
                 return say(FIXED)
             if c.last_user.endswith("nice"):
-                return call("ask_operator", question=QUESTION, options=["Review now", "Wait for Monday"])
+                return call("ask_operator", question=QUESTION, options=ANSWERS)
         if c.speaker == "Pip" and MEASURE in c.last_user:
             return held(peer, say(TIMINGS))
         if c.speaker in briefs:
@@ -122,20 +120,15 @@ def morning(w: World, library: Path, marlow: threading.Event) -> None:
         at(12)
         send("Dara", BRIEF)
         w.wait("Dara has handed work to Pip", lambda: any(
-            one["text"] == MEASURE for one in between(w)))
-        at(14)
-        lead.set()
-        w.wait("Dara has posted an update", lambda: UPDATE in said(w, "Dara"))
+            one["from"] == "Dara" and one["to"] == "Pip" and one["text"] == MEASURE for one in between(w)))
+        w.wait("Dara is ready for Pip’s timings", lambda: w.model.by("Dara")[-1]["answer"] == {})
         at(20)
         peer.set()
         w.wait("Dara has reported the findings", lambda: FINDINGS in said(w, "Dara"))
         settled(w, 4)
-        at(24)
-        send("Dara", PHONES)
-        settled(w, 5)
         at(34)
         send("Dara", FIX)
-        settled(w, 6)
+        settled(w, 5)
         at(37)
         send("Marlow", briefs["Marlow"][0])
         w.wait("Marlow is working", lambda: w.model.by("Marlow"))
@@ -147,8 +140,73 @@ def morning(w: World, library: Path, marlow: threading.Event) -> None:
 
         w.check("all model calls were scripted", not w.model.unscripted)
     finally:
-        lead.set()
         peer.set()
+
+
+def check_framing(w: World, hero: bool) -> None:
+    facts = w.ui.evaluate(r"""
+        ((prompt, choices) => {
+            const log = document.querySelector('[role=log]');
+            const pane = log.getBoundingClientRect();
+            const bounds = {left: 0, top: 0, right: innerWidth, bottom: innerHeight};
+            const transcript = {
+                left: Math.max(pane.left, bounds.left),
+                top: Math.max(pane.top + parseFloat(getComputedStyle(log).scrollPaddingTop), bounds.top),
+                right: Math.min(pane.right, bounds.right),
+                bottom: Math.min(pane.bottom, bounds.bottom),
+            };
+            const visible = element => element?.checkVisibility({opacityProperty: true, visibilityProperty: true});
+            const fits = (element, box) => {
+                if (!visible(element)) return false;
+                const {left, top, right, bottom} = element.getBoundingClientRect();
+                return left >= box.left && top >= box.top && right <= box.right && bottom <= box.bottom;
+            };
+            const question = log.querySelector('.ask--question[data-state="pending"]');
+            const summary = question?.querySelector('.ask__summary');
+            const buttons = [...(question?.querySelectorAll('button:enabled') ?? [])];
+            const composer = document.querySelector('.composer');
+            const handoff = log.querySelector('.task-map__summary[aria-expanded="false"]');
+            const picker = document.querySelector('.roster__compact');
+            const messages = [...log.querySelectorAll('article.msg')];
+            const turns = messages.filter(message => fits(message.querySelector('.msg__bubble, .result') ?? message, transcript));
+            return {
+                width: innerWidth,
+                height: innerHeight,
+                pixels: Math.round(innerWidth * devicePixelRatio),
+                prompt: fits(summary, transcript) && summary.textContent === prompt,
+                answers: buttons.length === choices.length && buttons.every((button, index) =>
+                    fits(button, transcript) && button.textContent === choices[index]),
+                question: fits(question, transcript),
+                composer: fits(composer, bounds) && fits(composer.querySelector('textarea'), bounds),
+                findings: turns.some(message => message.querySelector('.msg__name')?.textContent === 'Dara'
+                    && message.innerText.includes('Found it.')
+                    && message.innerText.includes('Hero image: 180 KB → 2.4 MB')
+                    && message.innerText.includes('First paint on a phone: 1.1 s → 3.8 s')),
+                handoff: fits(handoff, transcript) && handoff.innerText.includes('Hand-off complete')
+                    && handoff.innerText.includes('1 of 1 answered'),
+                turns: turns.map(message => message.hasAttribute('data-operator')),
+                bottomClipped: messages.some(message => {
+                    const {top, bottom} = message.getBoundingClientRect();
+                    return top < transcript.bottom && bottom > transcript.bottom;
+                }),
+                keyHints: [...document.querySelectorAll('kbd, .composer__foot')].some(visible)
+                    || (visible(picker) && /\((Ctrl\+|⌘)/.test(picker.selectedOptions[0]?.textContent ?? '')),
+            };
+        })
+    """ + f"({json.dumps(QUESTION)}, {json.dumps(ANSWERS)})")
+    width, height, pixels = (facts[key] for key in ("width", "height", "pixels"))
+    w.check("the window is framed at the required size", (
+        1104 <= width <= 1280 and width * 5 == height * 8 and pixels >= 2208 if hero
+        else (width, height, pixels) == (575, 335, 1150)))
+    w.check("the open question, both answers and the composer are visible",
+            facts["prompt"] and facts["answers"] and facts["composer"] and (not hero or facts["question"]))
+    w.check("no keyboard hints are visible", not facts["keyHints"])
+    if hero:
+        w.check("Dara’s findings and both measurements are fully visible", facts["findings"])
+        w.check("the completed hand-off to Pip is fully visible", facts["handoff"])
+        turns = facts["turns"]
+        w.check("at least five alternating turns are fully visible and none is clipped at the bottom",
+                len(turns) >= 5 and all(a != b for a, b in zip(turns, turns[1:])) and not facts["bottomClipped"])
 
 
 def capture(directory: Path, library: Path, binary: Path) -> None:
@@ -157,57 +215,52 @@ def capture(directory: Path, library: Path, binary: Path) -> None:
     try:
         morning(w, library, marlow)
         ui = w.open_browser()
-        ui.send("Emulation.setEmulatedMedia", {"features": [
-            {"name": "prefers-reduced-motion", "value": "reduce"},
-        ]})
         ui.clock(utc_ms(2026, 6, 16, 9, 41, 2), frozen=True)
-        opening = ui.evaluate("performance.timeOrigin")
-        ui.evaluate("location.reload()")
-        w.wait("the workspace starts with the morning clock", lambda: ui.evaluate("performance.timeOrigin") != opening
-               and ui.find("button", "App settings"))
         directory.mkdir(parents=True, exist_ok=True)
-        open_agent(w, "Dara")
-        w.wait("the review question and its two answers are drawn", lambda: ui.find("button", "Review now")
-               and ui.find("button", "Wait for Monday") and ui.find("button", "For you, 1 question"))
         states = {"Noor": "Has a result", "Pip": "Has a result", "Wren": "Has a result",
                   "Dara": "Has a question", "Marlow": "Working", "Ines": "Idle", "Tamsin": "Idle"}
-        w.wait("all seven roster states are drawn",
-               lambda: all(roster_status(w, name) == state for name, state in states.items()))
-        for theme, scheme in (("paper", "light"), ("ink", "dark")):
+        for suffix, width, height, scale in (("transcript", 575, 335, 2), ("hero-wide", 1280, 800, 2.25)):
+            hero = suffix == "hero-wide"
+            ui.send("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": height, "deviceScaleFactor": scale, "mobile": False,
+            })
+            ui.send("Emulation.setTouchEmulationEnabled", {"enabled": not hero})
             ui.send("Emulation.setEmulatedMedia", {"features": [
-                {"name": "prefers-color-scheme", "value": scheme},
                 {"name": "prefers-reduced-motion", "value": "reduce"},
             ]})
-            w.wait(f"the {theme} surface is drawn", lambda: ui.evaluate(
-                "document.documentElement.dataset.surface") == scheme)
-            for suffix, width, height, scale in (("hero-wide", 2160, 1350, 4 / 3), ("transcript", 1150, 670, 2)):
-                ui.send("Emulation.setDeviceMetricsOverride", {
-                    "width": width, "height": height, "deviceScaleFactor": scale, "mobile": False,
-                })
-                full = suffix == "hero-wide"
-                ui.click("button", "Show map" if full else "Hide map", exact=False)
+            if hero:
+                ui.evaluate("localStorage.setItem('guac.prefs', JSON.stringify({uiScale: 90, readingSize: 18}))")
+            opening = ui.evaluate("performance.timeOrigin")
+            ui.evaluate("location.reload()")
+            w.wait("the workspace starts with the morning clock", lambda: ui.evaluate("performance.timeOrigin") != opening
+                   and ui.find("button", "App settings"))
+            open_agent(w, "Dara")
+            w.wait("the review question and its two answers are drawn", lambda: all(
+                ui.find("button", answer) for answer in ANSWERS))
+            if hero:
+                w.wait("all seven roster states and the question count are drawn", lambda:
+                       all(roster_status(w, name) == state for name, state in states.items())
+                       and ui.find("button", "For you, 1 question"))
+                w.wait("the hand-off summary is drawn", lambda: ui.find("button", "Hand-off complete", exact=False))
+
+            for theme, scheme in (("paper", "light"), ("ink", "dark")):
+                ui.send("Emulation.setEmulatedMedia", {"features": [
+                    {"name": "prefers-color-scheme", "value": scheme},
+                    {"name": "prefers-reduced-motion", "value": "reduce"},
+                ]})
+                w.wait(f"the {theme} surface is drawn", lambda: ui.evaluate(
+                    "document.documentElement.dataset.surface") == scheme)
                 ui.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 0, "y": 0})
                 ui.evaluate("document.activeElement?.blur()")
-                ui.evaluate("""document.fonts.ready.then(() => new Promise(done => {
-                    requestAnimationFrame(() => requestAnimationFrame(() => {
-                        const log = document.querySelector('[role=log]');
-                        log.scrollTop = log.scrollHeight;
+                block = "end" if hero else "start"
+                ui.evaluate(f"""document.fonts.ready.then(() => new Promise(done => {{
+                    document.querySelector('.composer__foot')?.style.setProperty('display', 'none');
+                    requestAnimationFrame(() => requestAnimationFrame(() => {{
+                        document.querySelector('[role=log] .ask--question').scrollIntoView({{block: '{block}'}});
                         requestAnimationFrame(done);
-                    }));
-                }))""", await_promise=True)
-                if full:
-                    w.check("the whole conversation and Pip’s returned result fit", ui.evaluate("""
-                        (() => {
-                            const log = document.querySelector('[role=log]');
-                            const pane = log.getBoundingClientRect();
-                            const messages = [...log.querySelectorAll('article.msg')];
-                            return messages.length >= 8 && !!log.querySelector('.task-map__reply')
-                                && messages.every(message => {
-                                    const row = message.getBoundingClientRect();
-                                    return row.top >= pane.top && row.bottom <= pane.bottom;
-                                });
-                        })()
-                    """))
+                    }}));
+                }}))""", await_promise=True)
+                check_framing(w, hero)
                 ui.screenshot(directory / f"{theme}-{suffix}.png")
     finally:
         marlow.set()
