@@ -279,6 +279,7 @@ impl Store {
             if let Err(err) = super::outcomes::record_interrupted(&tx, original, &notice, now) {
                 tracing::error!(%err, run = %original.run_id, "could not record an interrupted run");
             }
+            super::operator::interrupted(&tx, original.run_id)?;
         }
 
         for original in &anchors {

@@ -47,6 +47,7 @@ pub fn pane(section: &str) -> Option<&'static str> {
         "account" => "Account",
         "appearance" => "Appearance",
         "notifications" => "Notifications",
+        "interfaces" => "Interfaces",
         "shortcuts" => "Shortcuts",
         "skills" => "Skills",
         "compost" => "Compost",

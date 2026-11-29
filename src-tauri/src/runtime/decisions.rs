@@ -14,8 +14,23 @@ impl Runtime {
         resume: bool,
         expected_updated_at: Option<i64>,
     ) -> Result<WorkDecision, RuntimeError> {
+        self.answer_decision_in(
+            id,
+            answer,
+            resume,
+            crate::operator::DecisionRoute { expected_updated_at, conversation: None },
+        )
+    }
+
+    pub(crate) fn answer_decision_in(
+        &self,
+        id: DecisionId,
+        answer: &str,
+        resume: bool,
+        route: crate::operator::DecisionRoute<'_>,
+    ) -> Result<WorkDecision, RuntimeError> {
         let (decision, _) = self.deliver_decision(id, |store, runs| {
-            store.answer_decision(runs, id, answer, resume, expected_updated_at, now_ms())
+            store.answer_decision_in(runs, id, answer, resume, route, now_ms())
         })?;
         tracing::info!(decision = %id, resume, "decision answer accepted and queued");
         Ok(decision)
