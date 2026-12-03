@@ -1922,8 +1922,10 @@ def open_asking(app: App, agent: str) -> None:
 
 
 def open_questions(app: App) -> None:
-    wait_until("the sidebar counts one question waiting", lambda: count(app, "button", "1 question waiting") == 1, 15)
-    press_in_page(app, "button", "1 question waiting")
+    wait_until("For you counts one question", lambda: count(app, "button", "For you, 1 question") == 1, 15)
+    press_in_page(app, "button", "For you, 1 question")
+    wait_until("For you opens", lambda: count(app, "button", "Open Questions") == 1, 10)
+    press_in_page(app, "button", "Open Questions")
     wait_until("Questions opens", lambda: count(app, "dialog", "Questions") == 1, 10)
 
 
@@ -2180,8 +2182,10 @@ def scenario_scrollbars(record: Record, scratch: Scratch) -> None:
 
 
 def crowded_layout(app: App) -> dict:
+    assert app.client
     sections = settled_find(app, "AXTabGroup", "Settings sections")
     return {"sections": sections,
+            "nav": app.client.page("main", do="box", role="tablist", name="Settings sections"),
             "tabs": {name: helper("find", str(app.pid), "AXRadioButton", name) for name in SETTINGS_SECTIONS},
             "banner": settled_find(app, "AXStaticText", NO_KEY),
             "window": next(w for w in helper("windows", str(app.pid)) if w["layer"] == 0 and w["width"] >= 250)}
@@ -2196,8 +2200,9 @@ def crowded_faults(tag: str, laid: dict) -> list[str]:
     box, banner = laid["sections"][0], laid["banner"][0]
     bottom = window["y"] + window["height"]
     faults = []
-    if box["y"] + box["height"] > bottom + 0.5:
-        faults.append(f"{tag}: the section list ends {box['y'] + box['height'] - bottom:g} pt below the window")
+    nav = laid["nav"]
+    if nav["bottom"] > nav["viewport"]["height"] + 0.5:
+        faults.append(f"{tag}: the section list ends {nav['bottom'] - nav['viewport']['height']:g} pt below the window")
     for name, found in laid["tabs"].items():
         if len(found) != 1:
             faults.append(f"{tag}: {len(found)} {name} sections")
@@ -2230,9 +2235,9 @@ def scenario_nokey(record: Record, scratch: Scratch) -> None:
                 wait_until("Settings opens", lambda: count(app, "tablist", "Settings sections") == 1, 10)
                 for surface in ("Light", "Dark"):
                     press_in_page(app, "tab", "Appearance")
-                    press_in_page(app, "button", f"Reading surface: {surface}")
+                    press_in_page(app, "radio", f"Reading surface: {surface}")
                     wait_until(f"the {surface} reading surface is chosen", lambda: [
-                        b["value"] for b in helper("find", str(app.pid), "AXCheckBox", f"Reading surface: {surface}")
+                        b["value"] for b in helper("find", str(app.pid), "AXRadioButton", f"Reading surface: {surface}")
                     ] == [1], 10)
                     press_in_page(app, "tab", "General")
                     wait_until("General opens", lambda: count(app, "textbox", "Your name") == 1, 10)

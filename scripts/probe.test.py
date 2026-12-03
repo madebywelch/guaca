@@ -806,9 +806,10 @@ class StandInTests(unittest.TestCase):
 
 
 class CrowdedSettingsTests(unittest.TestCase):
-    def laid(self, list_height=640, banner_x=530, width=900, banners=1):
+    def laid(self, list_height=640, banner_x=530, width=900, banners=1, nav_bottom=690.5):
         return {"window": {"x": 320, "y": 65, "width": width, "height": 700, "layer": 0},
                 "sections": [{"x": 330, "y": 110, "width": 186, "height": list_height}],
+                "nav": {"top": 45.5, "bottom": nav_bottom, "viewport": {"width": width, "height": 700}},
                 "tabs": {name: [{"x": 338, "y": 120 + 40 * i, "width": 170, "height": 32}]
                          for i, name in enumerate(probe.SETTINGS_SECTIONS)},
                 "banner": [{"x": banner_x, "y": 110, "width": 400, "height": 20}] * banners}
@@ -826,6 +827,13 @@ class CrowdedSettingsTests(unittest.TestCase):
         self.assertEqual(probe.crowded_faults("light", self.laid(width=1280)), ["light: the window is 1280 by 700"])
         self.assertEqual(probe.crowded_faults("light", self.laid(banners=0)),
                          ["light: 1 section lists and 0 no-key banners on screen"])
+
+    def test_a_list_that_ends_at_the_window_bottom_is_no_fault_though_its_rounded_frame_ends_past_it(self):
+        self.assertEqual(probe.crowded_faults("dark", self.laid(list_height=656, nav_bottom=700)), [])
+
+    def test_a_list_that_runs_past_the_window_bottom_is_a_fault(self):
+        self.assertIn("light: the section list ends 2 pt below the window",
+                      probe.crowded_faults("light", self.laid(nav_bottom=702)))
 
     def test_every_section_in_the_list_with_the_banner_beside_it_has_no_fault(self):
         self.assertEqual(probe.crowded_faults("dark", self.laid()), [])
