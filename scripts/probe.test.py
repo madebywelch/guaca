@@ -718,6 +718,16 @@ class ScrollBarTests(unittest.TestCase):
             probe.helper("key", "tab")
             self.assertEqual(probe.OWN_INPUT["at"], 77.0)
 
+    def test_a_modifier_left_down_after_a_real_key_fails_the_step(self):
+        app = Mock(pid=42)
+        with patch.object(probe, "person_away"), patch.object(probe, "front", return_value={"pid": 42}), \
+             patch.object(probe, "helper", return_value={"key": "cmd+2", "flags": 0x100100}):
+            with self.assertRaisesRegex(probe.Failed, "a modifier stayed down after cmd\\+2"):
+                probe.real_key(app, "cmd+2")
+        with patch.object(probe, "person_away"), patch.object(probe, "front", return_value={"pid": 42}), \
+             patch.object(probe, "helper", return_value={"key": "cmd+2", "flags": 0x100}):
+            probe.real_key(app, "cmd+2")
+
 
 class TrayTests(unittest.TestCase):
     WAITING = {"amber": 47, "sides": 40, "outlined": 38, "eye": 4,

@@ -114,6 +114,7 @@ let keyCodes: [String: CGKeyCode] = [
     "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25,
 ]
 let keyFlags: [String: CGEventFlags] = ["cmd": .maskCommand, "shift": .maskShift, "ctrl": .maskControl]
+let modifierCodes: [String: CGKeyCode] = ["cmd": 55, "shift": 56, "ctrl": 59]
 
 func trusted() {
     if !AXIsProcessTrusted() {
@@ -248,18 +249,30 @@ case "key":
     let parts = chord.split(separator: "+").map(String.init)
     guard let last = parts.last, let code = keyCodes[last], parts.dropLast().allSatisfy({ keyFlags[$0] != nil })
     else { refuse("no such key: \(chord)") }
-    let flags = parts.dropLast().reduce(CGEventFlags()) { $0.union(keyFlags[$1]!) }
+    let modifiers = Array(parts.dropLast())
     let source = CGEventSource(stateID: .hidSystemState)
-    for down in [true, false] {
-        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
-        event?.flags = flags
+    var held = CGEventFlags()
+    func post(_ key: CGKeyCode, _ down: Bool, modifier: Bool) {
+        let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
+        if modifier { event?.type = .flagsChanged }
+        event?.flags = held
         event?.post(tap: .cghidEventTap)
         for _ in 0..<100 {
-            if CGEventSource.keyState(.hidSystemState, key: code) == down { break }
+            if CGEventSource.keyState(.hidSystemState, key: key) == down { break }
             usleep(2_000)
         }
     }
-    emit(["key": chord])
+    for name in modifiers {
+        held.insert(keyFlags[name]!)
+        post(modifierCodes[name]!, true, modifier: true)
+    }
+    post(code, true, modifier: false)
+    post(code, false, modifier: false)
+    for name in modifiers.reversed() {
+        held.remove(keyFlags[name]!)
+        post(modifierCodes[name]!, false, modifier: true)
+    }
+    emit(["key": chord, "flags": CGEventSource.flagsState(.hidSystemState).rawValue])
 case "size":
     trusted()
     let rest = Array(args.dropFirst())

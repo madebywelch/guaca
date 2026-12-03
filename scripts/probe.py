@@ -294,6 +294,7 @@ AWAY = 5.0
 INPUT_SLACK = 0.5
 
 REAL_INPUT = frozenset({"click-icon", "escape", "key"})
+HELD_MODIFIERS = 0x100000 | 0x40000 | 0x20000
 
 OWN_INPUT = {"at": -math.inf}
 
@@ -1895,7 +1896,9 @@ def real_key(app: App, chord: str) -> None:
     person_away(f"pressing {chord}")
     if front().get("pid") != app.pid:
         raise Failed(f"the test build is no longer in front for {chord}")
-    helper("key", chord)
+    held = helper("key", chord)["flags"] & HELD_MODIFIERS
+    if held:
+        raise Failed(f"a modifier stayed down after {chord} (flags {held:#x})")
 
 
 def focus_in(app: App, window: str = "main") -> dict:
