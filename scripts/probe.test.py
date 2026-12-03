@@ -805,6 +805,12 @@ class StandInTests(unittest.TestCase):
         self.assertEqual(stand_in.answers, ["Second"])
 
 
+class OrderTests(unittest.TestCase):
+    def test_names_come_back_in_the_order_the_text_shows_them_and_missing_ones_are_left_out(self):
+        self.assertEqual(probe.in_order("Group Critic, Idle Manager, Working Scribe, Idle", probe.AGENTS),
+                         ["Critic", "Manager", "Scribe"])
+
+
 class CrowdedSettingsTests(unittest.TestCase):
     def laid(self, list_height=640, banner_x=530, width=900, banners=1, nav_bottom=690.5):
         return {"window": {"x": 320, "y": 65, "width": width, "height": 700, "layer": 0},

@@ -111,8 +111,9 @@ func frame(_ element: AXUIElement) -> [String: Any] {
 
 let keyCodes: [String: CGKeyCode] = [
     "k": 40, "tab": 48, "return": 36, "escape": 53, "left": 123, "right": 124, "down": 125, "up": 126,
+    "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25,
 ]
-let keyFlags: [String: CGEventFlags] = ["cmd": .maskCommand, "shift": .maskShift]
+let keyFlags: [String: CGEventFlags] = ["cmd": .maskCommand, "shift": .maskShift, "ctrl": .maskControl]
 
 func trusted() {
     if !AXIsProcessTrusted() {
