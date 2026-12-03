@@ -1922,8 +1922,10 @@ def open_asking(app: App, agent: str) -> None:
 
 
 def open_questions(app: App) -> None:
-    wait_until("the sidebar counts one question waiting", lambda: count(app, "button", "1 question waiting") == 1, 15)
-    press_in_page(app, "button", "1 question waiting")
+    wait_until("For you counts one question", lambda: count(app, "button", "For you, 1 question") == 1, 15)
+    press_in_page(app, "button", "For you, 1 question")
+    wait_until("For you opens", lambda: count(app, "button", "Open Questions") == 1, 10)
+    press_in_page(app, "button", "Open Questions")
     wait_until("Questions opens", lambda: count(app, "dialog", "Questions") == 1, 10)
 
 
