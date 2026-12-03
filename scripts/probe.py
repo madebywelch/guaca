@@ -294,6 +294,7 @@ AWAY = 5.0
 INPUT_SLACK = 0.5
 
 REAL_INPUT = frozenset({"click-icon", "escape", "key"})
+HELD_MODIFIERS = 0x100000 | 0x40000 | 0x20000
 
 OWN_INPUT = {"at": -math.inf}
 
@@ -1895,7 +1896,9 @@ def real_key(app: App, chord: str) -> None:
     person_away(f"pressing {chord}")
     if front().get("pid") != app.pid:
         raise Failed(f"the test build is no longer in front for {chord}")
-    helper("key", chord)
+    held = helper("key", chord)["flags"] & HELD_MODIFIERS
+    if held:
+        raise Failed(f"a modifier stayed down after {chord} (flags {held:#x})")
 
 
 def focus_in(app: App, window: str = "main") -> dict:
@@ -2024,6 +2027,64 @@ def scenario_trayquestion(record: Record, scratch: Scratch) -> None:
         record.check("the menu bar glyph is amber with a dark outline and the tooltip names who waits while a "
                      "question waits, clears while the answer is held, and comes back on Undo", not faults,
                      {"faults": faults, "states": states} if faults else None)
+
+
+def in_order(text: str, names: list[str]) -> list[str]:
+    return sorted((name for name in names if name in text), key=text.index)
+
+
+def scenario_agentkeys(record: Record, scratch: Scratch) -> None:
+    with AtWindow(record, scratch, "moving between agents with the keyboard", model=True) as at:
+        assert at.app and at.app.client and at.host
+        app, host, client = at.app, at.host, at.app.client
+        names = {host.agent_id(name): name for name in AGENTS}
+
+        def shown() -> str | None:
+            return names.get(client.page("main", do="view")["selected"])
+
+        def opens(name: str) -> bool:
+            return wait_quietly(lambda: shown() == name or None, 5) is not None
+
+        def focus_on(role: str, name: str) -> dict | None:
+            return wait_quietly(lambda: now if (now := focus_in(app)).get("role") == role
+                                and now.get("name", "").startswith(name) else None, 3)
+
+        wait_until("a conversation is open", lambda: shown() is not None, 10)
+        order = in_order(client.page("main", do="text", role="navigation", name="Agent conversations"), AGENTS)
+        record.check("the sidebar lists the group", sorted(order) == sorted(AGENTS), order, stop=True)
+        record.check("another agent is open first", shown() != order[1], {"shown": shown()}, stop=True)
+        real_key(app, "cmd+2")
+        record.check("Command 2 opens the second agent in the sidebar", opens(order[1]),
+                     {"order": order, "shown": shown()}, stop=True)
+        record.check("focus lands in its composer",
+                     focus_on("combobox", f"Write to {order[1]}") is not None, focus_in(app))
+        real_key(app, "ctrl+tab")
+        record.check("Control Tab opens the next agent", opens(order[2]), {"order": order, "shown": shown()}, stop=True)
+        record.check("focus lands in its composer after Control Tab",
+                     focus_on("combobox", f"Write to {order[2]}") is not None, focus_in(app))
+        real_key(app, "ctrl+shift+tab")
+        record.check("Control Shift Tab opens the previous agent", opens(order[1]),
+                     {"order": order, "shown": shown()}, stop=True)
+        away = next(name for name in order if name not in (ASKER, shown()))
+        real_key(app, f"cmd+{order.index(away) + 1}")
+        record.check(f"Command {order.index(away) + 1} opens {away}", opens(away), {"shown": shown()}, stop=True)
+        host.send(ASKER, f"{StandIn.ASK}: ask me something")
+        wait_until("the question waits for an answer", lambda: host.call("pending_approvals"), 30)
+        real_key(app, f"cmd+{order.index(ASKER) + 1}")
+        record.check(f"Command {order.index(ASKER) + 1} opens {ASKER}", opens(ASKER), {"shown": shown()}, stop=True)
+        record.check(f"focus lands on {ASKER}'s question",
+                     focus_on("button", StandIn.ANSWER) is not None, focus_in(app))
+        open_new_agent(app)
+        real_key(app, "ctrl+tab")
+        real_key(app, f"cmd+{order.index(away) + 1}")
+        moved = wait_quietly(lambda: True if shown() != ASKER or count(app, "dialog", "New agent") != 1 else None, 2)
+        record.check("with New agent open, Control Tab and a number key change neither the conversation "
+                     "nor the dialog", moved is None, {"shown": shown(), "dialogs": count(app, "dialog", "New agent")},
+                     stop=True)
+        close_dialog(app, "New agent")
+        real_key(app, f"cmd+{order.index(away) + 1}")
+        record.check(f"once New agent closes, the same Command {order.index(away) + 1} opens {away}", opens(away),
+                     {"shown": shown()})
 
 
 def scenario_menuanswer(record: Record, scratch: Scratch) -> None:
@@ -2279,6 +2340,7 @@ SCENARIOS: dict[str, Callable[[Record, Scratch], None]] = {
     "newagent": scenario_newagent,
     "menuanswer": scenario_menuanswer,
     "settingstabs": scenario_settingstabs,
+    "agentkeys": scenario_agentkeys,
     "scrollbars": scenario_scrollbars,
     "nokey": scenario_nokey,
     "trayquestion": scenario_trayquestion,
@@ -2311,6 +2373,7 @@ SUMMARIES: dict[str, str] = {
     "newagent": "Screen: at 1280 by 820, New agent shows one Create agent button without scrolling, and an Accessibility press on it creates the agent.",
     "menuanswer": "Screen: with a question waiting, real Command K, Tab and Return answer it.",
     "settingstabs": "Screen: the Settings sections are one Tab stop; real arrow keys move along them and the next Tab leaves.",
+    "agentkeys": "Screen: real Command number and Control Tab keys open agents in sidebar order, focus lands in the composer or on a waiting question, and neither acts behind New agent.",
     "scrollbars": "Screen: Settings and New agent lay out the same with classic scroll bars as with overlay ones, New agent centered, and the panel draws a whole focus ring only after a key press.",
     "trayquestion": "Screen: with a question waiting the menu bar glyph is amber with a dark outline, its tooltip names who waits and its count reads 1; it clears while the answer is held behind Undo and comes back on Undo.",
     "nokey": "Screen: without a key at 900 by 700, light and dark, with either scroll bars, every Settings section shows without scrolling and the no-key banner sits in the content column.",
