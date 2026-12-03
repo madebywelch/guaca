@@ -197,6 +197,7 @@ class UnifiedLog:
         self.predicate = predicate
         self.since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 1))
         self.missed: list[str] = []
+        self.stored_at = time.monotonic()
         self.out = open(path, "w")
         self.proc = subprocess.Popen(
             ["log", "stream", "--style", "ndjson", "--level", "debug", "--predicate", predicate],
@@ -229,7 +230,8 @@ class UnifiedLog:
 
     def matching(self, pattern: str) -> list[str]:
         rx = re.compile(pattern)
-        return [m for m in self.messages() if rx.search(m)]
+        streamed = [m for m in self.messages() if rx.search(m)]
+        return streamed + [m for m in self.missed if rx.search(m) and m not in streamed]
 
     def settled(self, pattern: str) -> list[str]:
         rx = re.compile(pattern)
@@ -239,9 +241,20 @@ class UnifiedLog:
         self.missed += [m for m in extra if m not in self.missed]
         return streamed + extra
 
+    def seen(self, pattern: str) -> list[str]:
+        found = self.matching(pattern)
+        if time.monotonic() - self.stored_at < STORED_EVERY:
+            return found
+        try:
+            return self.settled(pattern)
+        except Failed:
+            return found
+        finally:
+            self.stored_at = time.monotonic()
+
     def wait_for(self, what: str, pattern: str, timeout: float) -> str:
         try:
-            return wait_until(what, lambda: (self.matching(pattern) or [None])[0], timeout, every=0.25)
+            return wait_until(what, lambda: (self.seen(pattern) or [None])[0], timeout, every=0.25)
         except Failed:
             found = self.settled(pattern)
             if found:
@@ -250,7 +263,7 @@ class UnifiedLog:
 
     def reaches(self, what: str, pattern: str, count: int, timeout: float) -> bool:
         try:
-            wait_until(what, lambda: len(self.matching(pattern)) >= count, timeout, every=0.25)
+            wait_until(what, lambda: len(self.seen(pattern)) >= count, timeout, every=0.25)
             return True
         except Failed:
             return len(self.settled(pattern)) >= count
@@ -295,6 +308,7 @@ INPUT_SLACK = 0.5
 
 REAL_INPUT = frozenset({"click-icon", "escape", "key"})
 HELD_MODIFIERS = 0x100000 | 0x40000 | 0x20000
+STORED_EVERY = 2.0
 
 OWN_INPUT = {"at": -math.inf}
 

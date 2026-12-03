@@ -815,6 +815,73 @@ class StandInTests(unittest.TestCase):
         self.assertEqual(stand_in.answers, ["Second"])
 
 
+class UnifiedLogTests(unittest.TestCase):
+    PRESENTED = 'Presenting <NotificationRecord app:"b" ident:"{}"> as banner'
+
+    def log(self, streamed: list[str], missed: list[str]) -> "probe.UnifiedLog":
+        scratch = probe.Scratch()
+        self.addCleanup(scratch.close)
+        log = object.__new__(probe.UnifiedLog)
+        log.path = scratch.root / "unified.log"
+        log.path.write_text("".join(json.dumps({"eventMessage": m}) + "\n" for m in streamed))
+        log.missed = list(missed)
+        log.stored_at = time.monotonic()
+        return log
+
+    def test_a_banner_the_stream_drops_is_found_in_the_stored_log_well_before_the_wait_runs_out(self):
+        first, question = self.PRESENTED.format("A"), self.PRESENTED.format("B")
+        log = self.log([first], [])
+        started = time.monotonic()
+        with patch.object(probe, "STORED_EVERY", 0.5), \
+             patch.object(probe.UnifiedLog, "persisted", return_value=[first, question]):
+            self.assertTrue(log.reaches("the question", probe.banner("b"), 2, 5))
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_a_banner_the_stream_missed_but_the_record_kept_counts_toward_the_next_one(self):
+        first, question = self.PRESENTED.format("A"), self.PRESENTED.format("B")
+        log = self.log([question], [first])
+        with patch.object(probe.UnifiedLog, "persisted", side_effect=AssertionError("read the record again")):
+            self.assertTrue(log.reaches("the question", probe.banner("b"), 2, 0))
+
+    def test_a_stored_log_that_cannot_be_read_mid_wait_leaves_the_stream_to_answer(self):
+        first = self.PRESENTED.format("A")
+        log = self.log([first], [])
+        log.stored_at = time.monotonic() - probe.STORED_EVERY
+        with patch.object(probe.UnifiedLog, "persisted", side_effect=probe.Failed("unknown: the log could not be read back")):
+            self.assertEqual(log.seen(probe.banner("b")), [first])
+
+    def test_the_stored_log_is_read_at_most_once_an_interval_counted_from_the_end_of_the_last_read(self):
+        log = self.log([], [])
+        clock = [100.0]
+        reads = []
+
+        def slow() -> list[str]:
+            reads.append(clock[0])
+            clock[0] += 3
+            return []
+
+        log.stored_at = clock[0] - 1
+        with patch.object(probe, "STORED_EVERY", 1.0), patch.object(probe.time, "monotonic", lambda: clock[0]), \
+             patch.object(probe.UnifiedLog, "persisted", side_effect=slow):
+            log.seen(probe.banner("b"))
+            log.seen(probe.banner("b"))
+            clock[0] += 1.1
+            log.seen(probe.banner("b"))
+        self.assertEqual(reads, [100.0, 104.1])
+
+    def test_a_banner_the_stream_drops_is_found_while_waiting_for_it_too(self):
+        first = self.PRESENTED.format("A")
+        log = self.log([], [])
+        started = time.monotonic()
+        with patch.object(probe, "STORED_EVERY", 0.5), patch.object(probe.UnifiedLog, "persisted", return_value=[first]):
+            self.assertEqual(log.wait_for("the delivery", probe.banner("b"), 5), first)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_a_missed_line_the_stream_later_shows_is_counted_once(self):
+        first = self.PRESENTED.format("A")
+        self.assertEqual(self.log([first], [first]).matching(probe.banner("b")), [first])
+
+
 class OrderTests(unittest.TestCase):
     def test_names_come_back_in_the_order_the_text_shows_them_and_missing_ones_are_left_out(self):
         self.assertEqual(probe.in_order("Group Critic, Idle Manager, Working Scribe, Idle", probe.AGENTS),
