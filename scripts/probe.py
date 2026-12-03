@@ -306,7 +306,7 @@ AWAY = 5.0
 
 INPUT_SLACK = 0.5
 
-REAL_INPUT = frozenset({"click-icon", "escape", "key"})
+REAL_INPUT = frozenset({"click-icon", "escape", "key", "release"})
 HELD_MODIFIERS = 0x100000 | 0x40000 | 0x20000
 STORED_EVERY = 2.0
 
@@ -1912,7 +1912,11 @@ def real_key(app: App, chord: str) -> None:
         raise Failed(f"the test build is no longer in front for {chord}")
     held = helper("key", chord)["flags"] & HELD_MODIFIERS
     if held:
-        raise Failed(f"a modifier stayed down after {chord} (flags {held:#x})")
+        try:
+            still = f"{helper('release')['flags'] & HELD_MODIFIERS:#x} after release"
+        except Failed as why:
+            still = f"release failed: {why}"
+        raise Failed(f"a modifier stayed down after {chord} (flags {held:#x}, {still})")
 
 
 def focus_in(app: App, window: str = "main") -> dict:

@@ -721,8 +721,15 @@ class ScrollBarTests(unittest.TestCase):
     def test_a_modifier_left_down_after_a_real_key_fails_the_step(self):
         app = Mock(pid=42)
         with patch.object(probe, "person_away"), patch.object(probe, "front", return_value={"pid": 42}), \
-             patch.object(probe, "helper", return_value={"key": "cmd+2", "flags": 0x100100}):
-            with self.assertRaisesRegex(probe.Failed, "a modifier stayed down after cmd\\+2"):
+             patch.object(probe, "helper", return_value={"key": "cmd+2", "flags": 0x100100}) as helper:
+            with self.assertRaisesRegex(probe.Failed, "a modifier stayed down after cmd\\+2 .*0x100000 after release"):
+                probe.real_key(app, "cmd+2")
+        self.assertIn("release", probe.REAL_INPUT)
+        self.assertEqual([c.args for c in helper.call_args_list], [("key", "cmd+2"), ("release",)])
+        refused = [{"key": "cmd+2", "flags": 0x100000}, probe.Failed("the release was refused")]
+        with patch.object(probe, "person_away"), patch.object(probe, "front", return_value={"pid": 42}), \
+             patch.object(probe, "helper", side_effect=refused):
+            with self.assertRaisesRegex(probe.Failed, "stayed down after cmd\\+2 .*release failed: the release was refused"):
                 probe.real_key(app, "cmd+2")
         with patch.object(probe, "person_away"), patch.object(probe, "front", return_value={"pid": 42}), \
              patch.object(probe, "helper", return_value={"key": "cmd+2", "flags": 0x100}):

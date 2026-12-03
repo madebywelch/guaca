@@ -273,6 +273,23 @@ case "key":
         post(modifierCodes[name]!, false, modifier: true)
     }
     emit(["key": chord, "flags": CGEventSource.flagsState(.hidSystemState).rawValue])
+case "release":
+    trusted()
+    let source = CGEventSource(stateID: .hidSystemState)
+    var held = CGEventSource.flagsState(.hidSystemState)
+    for (name, flag) in keyFlags where held.contains(flag) {
+        held.remove(flag)
+        let event = CGEvent(keyboardEventSource: source, virtualKey: modifierCodes[name]!, keyDown: false)
+        event?.type = .flagsChanged
+        event?.flags = held
+        event?.post(tap: .cghidEventTap)
+    }
+    let modifiers = keyFlags.values.reduce(CGEventFlags()) { $0.union($1) }
+    for _ in 0..<100 {
+        if CGEventSource.flagsState(.hidSystemState).intersection(modifiers).isEmpty { break }
+        usleep(2_000)
+    }
+    emit(["flags": CGEventSource.flagsState(.hidSystemState).rawValue])
 case "size":
     trusted()
     let rest = Array(args.dropFirst())
