@@ -366,6 +366,7 @@ describe("App", () => {
     expect(roster.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const bar = container.querySelector(".topbar") as HTMLElement;
     expect(bar.textContent).not.toContain(day);
+    expect(bar.hasAttribute("data-tauri-drag-region")).toBe(true);
     expect(
       within(bar)
         .getAllByRole("button")

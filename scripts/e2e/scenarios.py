@@ -1834,6 +1834,53 @@ def scenario_logend(w: World) -> None:
     no_unscripted(w)
 
 
+DRAG_SELECTS = """((from, to) => {
+  const box = (match) => [...document.querySelectorAll(match.startsWith('text=') ? '[role=log] *' : match)]
+    .filter((el) => !match.startsWith('text=') || (el.childElementCount === 0 && el.textContent.includes(match.slice(5))))
+    .at(-1)?.getBoundingClientRect();
+  const a = box(from), b = box(to);
+  return a && b ? [a.left + 2, a.top + a.height / 2, b.right - 2, b.top + b.height / 2] : null;
+})(%r, %r)"""
+
+
+def drag_selects(w: World, start: str, end: str) -> str:
+    ui = w.ui
+    ui.evaluate("getSelection().removeAllRanges()")
+    x0, y0, x1, y1 = w.wait(f"{start} and {end} are on screen", lambda: ui.evaluate(DRAG_SELECTS % (start, end)))
+    ui.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x0, "y": y0})
+    ui.send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x0, "y": y0, "button": "left",
+                                         "buttons": 1, "clickCount": 1})
+    for step in range(1, 9):
+        ui.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x0 + (x1 - x0) * step / 8,
+                                             "y": y0 + (y1 - y0) * step / 8, "button": "left", "buttons": 1})
+    ui.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x1, "y": y1, "button": "left",
+                                         "buttons": 0, "clickCount": 1})
+    return ui.evaluate("getSelection().toString()") or ""
+
+
+def scenario_chrome(w: World) -> None:
+    w.model.script = hello
+    w.start()
+    ui = w.ui
+    shown = "Boolean(document.querySelector('%s')?.getClientRects().length)"
+    w.wait("the first visit offers a first task", lambda: ui.find("button", FIRST_TASK))
+    selected = {}
+    if ui.evaluate(shown % ".topbar"):
+        selected["firstRunTopRow"] = drag_selects(w, ".topbar", ".topbar")
+    first_run(w)
+    open_agent(w, AGENT)
+    selected["header"] = drag_selects(w, ".pane__title", ".agent-tabs__tab:last-child")
+    selected["topBar"] = drag_selects(w, ".topbar", ".topbar")
+    if ui.evaluate(shown % ".rail__brand"):
+        selected["railBrand"] = drag_selects(w, ".rail__brand", ".rail__brand")
+    w.check("a drag across the window's chrome selects none of its text",
+            not any(selected.values()), observed=selected, detail=sorted(selected))
+    said_text = drag_selects(w, f"text={HELLO}", f"text={HELLO}")
+    w.check("a drag across a message still selects its words", HELLO.split(".")[0] in said_text,
+            observed=said_text)
+    no_unscripted(w)
+
+
 FAILED_TOGETHER = (f"{AGENT} was working on this and another conversation together when a model call failed, so "
                    "this was not finished. Review any actions already taken before retrying.")
 
@@ -5287,6 +5334,13 @@ SCENARIOS: dict[str, Scenario] = {
         "reload prefers the running conversation to the last open conversation",
         "after a restart mid-turn the clock goes on from the first Host's start rather than from zero",
         "Stop ends the run and replaces the working controls with the stopped transcript",
+        "every model call was one the scenario scripted",
+    )),
+    "chrome": Scenario(scenario_chrome, "A drag across the conversation header or the top bar selects none of their "
+                       "text; a drag across a message still selects its words.",
+    (
+        "a drag across the window's chrome selects none of its text",
+        "a drag across a message still selects its words",
         "every model call was one the scenario scripted",
     )),
     "logend": Scenario(scenario_logend, "A log at its end stays at its end when a task map pins itself above it, "
