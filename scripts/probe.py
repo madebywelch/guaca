@@ -2679,10 +2679,10 @@ def page_changes(before: dict, after: dict) -> list[str]:
     return [key for key in before if before[key] != after.get(key)]
 
 
-def band_boxes(app: App, band: float) -> tuple[list[dict], list[str]]:
+def band_boxes(app: App, band: float, roles: tuple[str, ...] = BAND_ROLES) -> tuple[list[dict], list[str]]:
     assert app.client
     boxes, unmeasured = [], []
-    for role in BAND_ROLES:
+    for role in roles:
         names = app.client.page("main", do="find", role=role)["names"]
         for name in sorted({name for name in names if name}):
             if names.count(name) != 1:
@@ -2834,6 +2834,159 @@ def scenario_lights(record: Record, scratch: Scratch) -> None:
                   lambda app, host, tag, frame, band: lights_at(record, app, host, tag, frame, band))
 
 
+DRAG = (60, 40)
+EDGE = 8
+STEP = 24
+STRIP_ROLES = BAND_ROLES + ("navigation", "img", "list")
+AX_SOLID = frozenset({"AXButton", "AXStaticText", "AXImage", "AXHeading", "AXTextField", "AXTextArea", "AXLink",
+                      "AXRadioButton", "AXCheckBox", "AXPopUpButton", "AXMenuButton", "AXComboBox"})
+
+
+def strips(seeded: bool, width: float, split: float) -> dict[str, tuple[float, float]]:
+    if not seeded:
+        return {"first run's top row": (0, width)}
+    return {"sidebar head": (0, split), "conversation header": (split, width)}
+
+
+def blocked_columns(boxes: list[dict], lights: list[dict], frame: dict, band: float) -> list[tuple[float, float]]:
+    return ([(box["left"], box["right"]) for box in boxes
+             if box["role"] in BAND_ROLES or box["bottom"] - box["top"] <= band + 1]
+            + [(light["x"] - frame["x"], light["x"] - frame["x"] + light["width"]) for light in lights])
+
+
+def empty_points(span: tuple[float, float], y: float, blocked: list[tuple[float, float]],
+                 margin: float = EDGE, step: float = STEP) -> list[tuple[float, float]]:
+    points = []
+    x = span[0] + margin
+    while x <= span[1] - margin:
+        if not any(left - margin <= x <= right + margin for left, right in blocked):
+            points.append((x, y))
+        x += step
+    return points
+
+
+def spread(points: list, most: int = 3) -> list:
+    if len(points) <= most:
+        return points
+    return [points[round(index * (len(points) - 1) / (most - 1))] for index in range(most)]
+
+
+def bare(hit: dict, pid: int | None) -> bool:
+    chain = hit.get("chain") or []
+    return (hit.get("pid") == pid and bool(chain) and not on_light(chain)
+            and not any(link.get("role") in AX_SOLID for link in chain[:2]) and not str(chain[0].get("name", "")).strip())
+
+
+class Unsettled(Failed):
+    def __init__(self, what: str, detail: dict) -> None:
+        super().__init__(what)
+        self.detail = detail
+
+
+SETTLE_READINGS = 8
+
+
+def empty_in(app: App, frame: dict, points: list[tuple[float, float]]) -> tuple[list[tuple[float, float]], list[dict]]:
+    def verdicts() -> list[dict]:
+        seen = helper("screen")
+        found = []
+        for point in points:
+            x, y = frame["x"] + point[0], frame["y"] + point[1]
+            why = in_the_way(seen, x, y, app.pid, frame)
+            kind = why
+            if why is None:
+                hit = helper("hit", f"{x:.1f}", f"{y:.1f}")
+                top = (hit.get("chain") or [{}])[0]
+                kind = None if bare(hit, app.pid) else f"{top.get('role')} of process {hit.get('pid')}"
+                why = kind and (f"Accessibility finds {top.get('role') or 'nothing'} {str(top.get('name', ''))[:40]!r} "
+                                f"of process {hit.get('pid')}")
+            found.append({"at": list(point), "why": why, "kind": kind})
+        return found
+
+    readings = [verdicts()]
+    for _ in range(SETTLE_READINGS - 1):
+        time.sleep(0.1)
+        readings.append(verdicts())
+        before, after = readings[-2:]
+        if [v["kind"] for v in before] == [v["kind"] for v in after]:
+            return ([tuple(v["at"]) for v in after if v["why"] is None],
+                    [{"at": v["at"], "why": v["why"]} for v in after if v["why"]])
+    before, after = ([{"at": v["at"], "why": v["why"]} for v in one] for one in readings[-2:])
+    raise Unsettled(f"what lies at the candidate points did not hold still in {SETTLE_READINGS} readings",
+                    {"before": before, "after": after,
+                     "differ": [b["at"] for a, b in zip(readings[-2], readings[-1]) if a["kind"] != b["kind"]]})
+
+
+def followed(before: dict, after: dict, delta: tuple[float, float] = DRAG) -> bool:
+    return (abs(after["x"] - before["x"] - delta[0]) <= 3 and abs(after["y"] - before["y"] - delta[1]) <= 3
+            and abs(after["width"] - before["width"]) <= 1 and abs(after["height"] - before["height"]) <= 1)
+
+
+def restore_frame(app: App, frame: dict) -> None:
+    now = window_frame(app)
+    if abs(now["width"] - frame["width"]) > 1 or abs(now["height"] - frame["height"]) > 1:
+        helper("size", str(app.pid), f"{frame['width']:.0f}", f"{frame['height']:.0f}")
+    if moved(frame, window_frame(app)):
+        helper("place", str(app.pid), f"{frame['x']:.0f}", f"{frame['y']:.0f}")
+    wait_until("the window is back where it was", lambda: not moved(frame, window_frame(app)), 5)
+
+
+def drag_from(app: App, inside: tuple[float, float], what: str) -> dict:
+    frame = window_frame(app)
+    start = cleared(app, frame["x"] + inside[0], frame["y"] + inside[1], what)
+    before = held_still("the window holds still", lambda: window_frame(app))
+    posted = real_drag(app, start, (start[0] + DRAG[0], start[1] + DRAG[1]), what)
+    after = held_still("the window holds still after the drag", lambda: window_frame(app))
+    restore_frame(app, before)
+    return {"at": list(start), "before": before, "after": after, "moved": posted.get("moved"), "short": posted.get("short")}
+
+
+def dragstrips_at(record: Record, app: App, host: Host | None, tag: str, frame: dict, band: float) -> None:
+    assert app.client
+    boxes, unmeasured = held_still("the top band holds still", lambda: band_boxes(app, band, STRIP_ROLES))
+    blocked = blocked_columns(boxes, frame["lights"], frame, band)
+    split = app.client.page("main", do="box", role="navigation", name="Agent conversations")["right"] if host else 0
+    for name, span in strips(host is not None, frame["width"], split).items():
+        found, rejected = empty_in(app, frame, empty_points(span, band / 2, blocked))
+        record.check(f"{tag}: the {name} has an empty point to drag from", found,
+                     None if found else {"span": span, "blocked": blocked, "rejected": rejected, "unmeasured": unmeasured})
+        for x, y in spread(found):
+            dragged = drag_from(app, (x, y), f"{tag}: dragging the {name}")
+            whole = followed(dragged["before"], dragged["after"]) and dragged["short"] is None
+            record.check(f"{tag}: a real drag from an empty point in the {name} moves the window by the drag",
+                         whole, None if whole else dragged)
+    button = next((box for box in boxes if box["role"] == "button"), None)
+    heading = next((box for box in boxes if (box["role"], box["name"]) == ("heading", LEAD)), None) if host else None
+    if host:
+        record.check(f"{tag}: the band has a button to start a drag on", button is not None)
+        record.check(f"{tag}: {LEAD}'s name is in the band to start a drag on", heading is not None)
+    starts = ([(f"the {button['name']} button", button)] if button else []) + ([(f"{LEAD}'s name", heading)] if heading else [])
+    record.observe(f"{tag}: drags that start on the page", [label for label, _ in starts])
+    for label, box in starts:
+        dragged = drag_from(app, ((box["left"] + box["right"]) / 2, (box["top"] + box["bottom"]) / 2),
+                            f"{tag}: dragging from {label}")
+        still = not moved(dragged["before"], dragged["after"]) and dragged["moved"] is False
+        record.check(f"{tag}: a real drag that starts on {label} leaves the window where it was, "
+                     "its whole path delivered", still, None if still else dragged)
+        settle_view(app, host)
+
+
+def strip_points(app: App, host: Host | None, frame: dict, band: float) -> list[tuple[str, float, float]]:
+    assert app.client
+    boxes, _ = held_still("the top band holds still", lambda: band_boxes(app, band, STRIP_ROLES))
+    blocked = blocked_columns(boxes, frame["lights"], frame, band)
+    split = app.client.page("main", do="box", role="navigation", name="Agent conversations")["right"] if host else 0
+    return ([(f"the {name} at {x:.0f}", x, y) for name, span in strips(host is not None, frame["width"], split).items()
+             for x, y in empty_points(span, band / 2, blocked)]
+            + [(box["name"], (box["left"] + box["right"]) / 2, (box["top"] + box["bottom"]) / 2)
+               for box in boxes if box["role"] in ("button", "heading")])
+
+
+def scenario_dragstrips(record: Record, scratch: Scratch) -> None:
+    across_chrome(record, scratch, "dragging the window by its strips", DRAG, strip_points,
+                  lambda app, host, tag, frame, band: dragstrips_at(record, app, host, tag, frame, band))
+
+
 SCENARIOS: dict[str, Callable[[Record, Scratch], None]] = {
     "launch": scenario_launch,
     "permission": scenario_permission,
@@ -2866,6 +3019,7 @@ SCENARIOS: dict[str, Callable[[Record, Scratch], None]] = {
     "nokey": scenario_nokey,
     "trayquestion": scenario_trayquestion,
     "lights": scenario_lights,
+    "dragstrips": scenario_dragstrips,
 }
 
 SUMMARIES: dict[str, str] = {
@@ -2900,6 +3054,7 @@ SUMMARIES: dict[str, str] = {
     "trayquestion": "Screen: with a question waiting the menu bar glyph is amber with a dark outline, its tooltip names who waits and its count reads 1; it clears while the answer is held behind Undo and comes back on Undo.",
     "nokey": "Screen: without a key at 900 by 700, light and dark, with either scroll bars, every Settings section shows without scrolling and the no-key banner sits in the content column.",
     "lights": "Screen: at 1280 by 820, at 900 by 600 and on the first run, no window light overlaps a control or heading in the top band, and a real click on each control there lands on it and leaves the window where it was.",
+    "dragstrips": "Screen: at 1280 by 820, at 900 by 600 and on the first run, a real drag from an empty point in each drag strip moves the window by the drag, and one that starts on a button or the agent's name does not.",
 }
 
 
@@ -2937,7 +3092,7 @@ def attempt(name: str, index: int, keep: bool) -> tuple[Record, dict]:
         record.steps.append({"step": str(why), "deferred": True})
     except (Failed, Refused) as why:
         if not record.steps or record.steps[-1].get("pass", True):
-            record.steps.append({"step": str(why), "pass": False})
+            record.check(str(why), False, why.detail if isinstance(why, Unsettled) else None)
     except Exception as error:
         record.steps.append({"step": f"the probe itself failed: {error!r}", "pass": False})
     finally:

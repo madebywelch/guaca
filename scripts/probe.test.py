@@ -141,6 +141,19 @@ class EvidenceTests(unittest.TestCase):
         self.client.ask.assert_called_once_with("quit")
         self.client.close.assert_called_once()
 
+    def test_an_unsettled_failure_records_its_readings_redacted(self):
+        def scenario(record, scratch):
+            self.scratch = scratch
+            record.secrets.append(SECRET)
+            raise probe.Unsettled("what lies at the candidate points did not hold still in 8 readings",
+                                  {"before": [{"at": [80, 28], "why": None}], "after": [{"at": [80, 28], "why": SECRET}]})
+
+        record, entry = self.run_attempt(scenario)
+        self.assertFalse(record.passed)
+        self.assertEqual(entry["steps"][-1]["step"], "what lies at the candidate points did not hold still in 8 readings")
+        self.assertEqual(entry["steps"][-1]["detail"]["before"], [{"at": [80, 28], "why": None}])
+        self.assertNotIn(SECRET, json.dumps(entry["steps"][-1]))
+
     def test_a_host_that_exits_leaves_the_tail_of_its_log_with_its_token_redacted(self):
         def scenario(record, scratch):
             self.scratch = scratch
@@ -1370,6 +1383,210 @@ class ChromeTests(unittest.TestCase):
         record, click = self.lights([("heading", "Manager", page_box(10, 14, 80, 24))], [])
         self.assertFalse(record.passed)
         click.assert_not_called()
+
+
+class DragStripTests(unittest.TestCase):
+    def test_empty_points_keep_their_distance_from_every_control_column(self):
+        points = probe.empty_points((0, 248), 28, [(10, 70), (150, 230)])
+        self.assertEqual([x for x, _ in points], [80, 104, 128])
+        self.assertEqual({y for _, y in points}, {28})
+        self.assertEqual(probe.empty_points((0, 100), 28, [(0, 100)]), [])
+
+    def test_columns_come_from_band_controls_short_landmarks_and_lights_but_not_tall_landmarks(self):
+        boxes = [{"role": "button", "name": "Search", **page_box(120, 12, 28, 28)},
+                 {"role": "navigation", "name": "Window", **page_box(100, 6, 140, 40)},
+                 {"role": "navigation", "name": "Agent conversations", **page_box(0, 0, 248, 700)}]
+        self.assertEqual(probe.blocked_columns(boxes, LIGHT_FRAMES[:1], FRAME, 56), [(120, 148), (100, 240), (13, 27)])
+
+    def test_three_points_are_spread_across_a_strip(self):
+        self.assertEqual(probe.spread(list(range(10))), [0, 4, 9])
+        self.assertEqual(probe.spread([5, 6]), [5, 6])
+
+    def test_a_point_is_empty_only_on_a_bare_part_of_the_test_build(self):
+        group = {"role": "AXGroup", "subrole": "", "name": ""}
+        self.assertTrue(probe.bare({"pid": 42, "chain": [group, {"role": "AXWebArea", "name": ""}]}, 42))
+        self.assertFalse(probe.bare({"pid": 7, "chain": [group]}, 42))
+        self.assertFalse(probe.bare({"pid": 42, "chain": [{"role": "AXStaticText", "name": "Manager"}, group]}, 42))
+        self.assertFalse(probe.bare({"pid": 42, "chain": [group, {"role": "AXButton", "name": "Now"}]}, 42))
+        self.assertFalse(probe.bare({"pid": 42, "chain": [{"role": "AXButton", "subrole": "AXCloseButton", "name": ""}]}, 42))
+        self.assertFalse(probe.bare({"pid": 42, "chain": []}, 42))
+
+    def test_a_window_follows_a_drag_only_by_its_delta_and_size(self):
+        self.assertTrue(probe.followed(FRAME, {**FRAME, "x": 161, "y": 139}))
+        self.assertFalse(probe.followed(FRAME, FRAME))
+        self.assertFalse(probe.followed(FRAME, {**FRAME, "x": 160, "y": 140, "width": 1340}))
+        self.assertFalse(probe.followed(FRAME, {**FRAME, "x": 160, "y": 100}))
+        self.assertFalse(probe.followed(FRAME, {**FRAME, "x": 160, "y": 180}))
+
+    def test_a_point_under_another_app_window_is_not_empty_though_accessibility_finds_it_bare(self):
+        bare = {"pid": 42, "chain": [{"role": "AXGroup", "subrole": "", "name": ""}]}
+        seen = screen(window(9, 195, 100, 200, 60, layer=8, owner="UserNotificationCenter"), OURS)
+        with patch.object(probe, "helper", side_effect=lambda *args: seen if args[0] == "screen" else bare) as helper:
+            found, rejected = probe.empty_in(Mock(pid=42), FRAME, [(80, 28), (104, 28)])
+        self.assertEqual(found, [(80, 28)])
+        self.assertEqual(rejected, [{"at": [104, 28], "why": "a window of UserNotificationCenter (layer 8) is over 204,128"}])
+        self.assertEqual([c.args[0] for c in helper.call_args_list], ["screen", "hit", "screen", "hit"])
+
+    def test_points_are_judged_once_what_lies_there_holds_still_and_each_rejection_names_its_cause(self):
+        seen = screen(OURS)
+        text = {"pid": 42, "chain": [{"role": "AXStaticText", "subrole": "", "name": "Manager"}]}
+        group = {"pid": 42, "chain": [{"role": "AXGroup", "subrole": "", "name": ""}]}
+        hits = iter([text, group, group])
+        with patch.object(probe, "helper", side_effect=lambda *args: seen if args[0] == "screen" else next(hits)):
+            self.assertEqual(probe.empty_in(Mock(pid=42), FRAME, [(80, 28)]), ([(80, 28)], []))
+        with patch.object(probe, "helper", side_effect=lambda *args: seen if args[0] == "screen" else text):
+            self.assertEqual(probe.empty_in(Mock(pid=42), FRAME, [(80, 28)]),
+                             ([], [{"at": [80, 28], "why": "Accessibility finds AXStaticText 'Manager' of process 42"}]))
+
+    def test_points_that_change_once_settle_within_the_reading_bound_and_a_changing_name_is_no_change(self):
+        seen = screen(OURS)
+        text = {"pid": 42, "chain": [{"role": "AXStaticText", "subrole": "", "name": "Manager"}]}
+        typing = {"pid": 42, "chain": [{"role": "AXStaticText", "subrole": "", "name": "Manager is typing"}]}
+        group = {"pid": 42, "chain": [{"role": "AXGroup", "subrole": "", "name": ""}]}
+        hits = iter([group, text, typing])
+        with patch.object(probe, "helper", side_effect=lambda *args: seen if args[0] == "screen" else next(hits)) as helper:
+            self.assertEqual(probe.empty_in(Mock(pid=42), FRAME, [(80, 28)]),
+                             ([], [{"at": [80, 28], "why": "Accessibility finds AXStaticText 'Manager is typing' of process 42"}]))
+        self.assertEqual([c.args[0] for c in helper.call_args_list].count("screen"), 3)
+
+    def test_points_that_never_settle_fail_with_the_last_two_readings_and_the_points_that_differ(self):
+        seen = screen(OURS)
+        text = {"pid": 42, "chain": [{"role": "AXStaticText", "subrole": "", "name": "Manager"}]}
+        group = {"pid": 42, "chain": [{"role": "AXGroup", "subrole": "", "name": ""}]}
+        hits = iter([group, text] * probe.SETTLE_READINGS)
+        with patch.object(probe, "helper", side_effect=lambda *args: seen if args[0] == "screen" else next(hits)) as helper, \
+             self.assertRaises(probe.Unsettled) as raised:
+            probe.empty_in(Mock(pid=42), FRAME, [(80, 28)])
+        self.assertEqual([c.args[0] for c in helper.call_args_list].count("screen"), probe.SETTLE_READINGS)
+        self.assertEqual(raised.exception.detail, {
+            "before": [{"at": [80, 28], "why": None}],
+            "after": [{"at": [80, 28], "why": "Accessibility finds AXStaticText 'Manager' of process 42"}],
+            "differ": [[80, 28]]})
+
+    def test_a_strip_drag_that_reports_a_shortfall_fails(self):
+        record, _ = self.strips(short=True)
+        failed = [s["step"] for s in record.steps if not s.get("pass", True)]
+        self.assertTrue(failed and all("moves the window by the drag" in step for step in failed), failed)
+
+    def strips(self, header_moves=True, button_moves=False, boxes=None, short=False):
+        record = probe.Record("dragstrips", 1, [])
+        boxes = boxes or [("button", "Search", page_box(120, 12, 28, 28)), ("heading", "Manager", page_box(300, 16, 90, 24)),
+                          ("button", "Now", page_box(700, 14, 50, 26)),
+                          ("navigation", "Agent conversations", page_box(0, 56, 248, 700))]
+        names = {}
+        for role, name, _ in boxes:
+            names.setdefault(role, []).append(name)
+        window = dict(FRAME)
+
+        def page(window_, do, role=None, name=None, **_):
+            if do == "find":
+                return {"names": names.get(role, []), "count": names.get(role, []).count(name)}
+            if do == "key":
+                return None
+            return next(box for r, n, box in boxes if (r, n) == (role, name))
+
+        def on_control(x, y):
+            return any(box["left"] <= x - window["x"] <= box["right"] and box["top"] <= y - window["y"] <= box["bottom"]
+                       for _, _, box in boxes if box["top"] < 56)
+
+        def helper(*args):
+            if args[0] == "hit":
+                return {"pid": 42, "chain": [{"role": "AXGroup", "subrole": "", "name": ""}]}
+            if args[0] == "screen":
+                return screen({**window, "pid": 42, "owner": "Guaca Probe", "layer": 0, "alpha": 1})
+            if args[0] == "place":
+                window.update(x=float(args[2]), y=float(args[3]))
+            return dict(window)
+
+        def drag(app, start, end, what):
+            control = on_control(*start)
+            moves = (button_moves and control) or (not control and (header_moves or start[0] - window["x"] < 248))
+            if moves:
+                window.update(x=window["x"] + end[0] - start[0], y=window["y"] + end[1] - start[1])
+            return {"moved": bool(moves) and not short, "short": [6, 4] if short and moves else None}
+
+        app = Mock(pid=42, client=Mock(page=Mock(side_effect=page)))
+        with patch.object(probe, "helper", side_effect=helper), patch.object(probe, "real_drag", side_effect=drag), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "cleared", side_effect=lambda app, x, y, what: (x, y)), \
+             patch.object(probe, "settle_view"):
+            probe.dragstrips_at(record, app, Mock(), "default", dict(FRAME), 56)
+        return record, window
+
+    def test_drags_from_empty_strip_points_move_and_drags_from_the_page_do_not(self):
+        record, window = self.strips()
+        self.assertTrue(record.passed, [s for s in record.steps if not s.get("pass", True)])
+        self.assertEqual(len([s for s in record.steps if "moves the window by the drag" in s["step"]]), 6)
+        self.assertEqual((window["x"], window["y"]), (100, 100))
+
+    def test_the_window_is_placed_to_keep_every_strip_point_and_drag_start_clear(self):
+        boxes = [("button", "Search", page_box(120, 12, 28, 28)), ("heading", "Manager", page_box(300, 16, 90, 24)),
+                 ("navigation", "Agent conversations", page_box(0, 56, 248, 700))]
+        names = {}
+        for role, name, _ in boxes:
+            names.setdefault(role, []).append(name)
+
+        def page(window_, do, role=None, name=None, **_):
+            if do == "find":
+                return {"names": names.get(role, []), "count": names.get(role, []).count(name)}
+            return next(box for r, n, box in boxes if (r, n) == (role, name))
+
+        app = Mock(pid=42, client=Mock(page=Mock(side_effect=page)))
+        with patch.object(probe, "held_still", side_effect=lambda what, read: read()):
+            points = probe.strip_points(app, Mock(), {**FRAME, "width": 1280}, 56)
+        labels = [label for label, _, _ in points]
+        self.assertEqual(labels[-2:], ["Search", "Manager"])
+        self.assertEqual(points[-1], ("Manager", 345.0, 28.0))
+        self.assertEqual(labels[0], "the sidebar head at 80")
+        self.assertIn("the conversation header at 1264", labels)
+        self.assertFalse([x for _, x, _ in points[:-2] if 112 <= x <= 156 or 292 <= x <= 398])
+
+    def test_a_drag_whose_start_moves_the_window_first_is_measured_from_where_the_window_went(self):
+        window = dict(FRAME)
+
+        def clear(app, x, y, what):
+            window.update(x=500, y=30)
+            return x - 100 + 500, y - 100 + 30
+
+        def drag(app, start, end, what):
+            window.update(x=window["x"] + end[0] - start[0], y=window["y"] + end[1] - start[1])
+            return {"moved": True, "short": None}
+
+        def helper(*args):
+            if args[0] == "place":
+                window.update(x=float(args[2]), y=float(args[3]))
+            return dict(window)
+
+        with patch.object(probe, "helper", side_effect=helper), patch.object(probe, "cleared", side_effect=clear), \
+             patch.object(probe, "real_drag", side_effect=drag) as real, \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()):
+            dragged = probe.drag_from(Mock(pid=42), (120, 28), "dragging the sidebar head")
+        self.assertEqual(real.call_args.args[1:3], ((620, 58), (680, 98)))
+        self.assertTrue(probe.followed(dragged["before"], dragged["after"]))
+        self.assertEqual((window["x"], window["y"]), (500, 30))
+
+    def test_a_strip_that_does_not_drag_fails(self):
+        record, _ = self.strips(header_moves=False)
+        failed = [s["step"] for s in record.steps if not s.get("pass", True)]
+        self.assertTrue(failed and all("conversation header moves the window" in step for step in failed), failed)
+
+    def test_a_seeded_band_without_a_button_or_the_agent_name_to_drag_from_fails(self):
+        nav = ("navigation", "Agent conversations", page_box(0, 56, 248, 700))
+        record, _ = self.strips(boxes=[("heading", "Manager", page_box(300, 16, 90, 24)), nav])
+        failed = [s["step"] for s in record.steps if not s.get("pass", True)]
+        self.assertEqual(failed, ["default: the band has a button to start a drag on"])
+        record, _ = self.strips(boxes=[("button", "Now", page_box(700, 14, 50, 26)), nav])
+        failed = [s["step"] for s in record.steps if not s.get("pass", True)]
+        self.assertEqual(failed, ["default: Manager's name is in the band to start a drag on"])
+
+    def test_a_drag_from_a_button_that_moves_the_window_fails(self):
+        record, window = self.strips(button_moves=True)
+        failed = [s["step"] for s in record.steps if not s.get("pass", True)]
+        self.assertEqual(failed, ["default: a real drag that starts on the Now button leaves the window where it was, "
+                                  "its whole path delivered",
+                                  "default: a real drag that starts on Manager's name leaves the window where it was, "
+                                  "its whole path delivered"])
+        self.assertEqual((window["x"], window["y"]), (100, 100))
 
 
 class TrayTests(unittest.TestCase):
