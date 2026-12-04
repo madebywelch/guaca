@@ -11,7 +11,15 @@ func emit(_ value: Any) {
     FileHandle.standardOutput.write("\n".data(using: .utf8)!)
 }
 
+var held: CGPoint? = nil
+var home: CGPoint? = nil
+
 func refuse(_ why: String) -> Never {
+    if let at = held {
+        CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: .leftMouseUp,
+                mouseCursorPosition: CGEvent(source: nil)?.location ?? at, mouseButton: .left)?.post(tap: .cghidEventTap)
+    }
+    if let home { CGWarpMouseCursorPosition(home) }
     emit(["error": why])
     exit(2)
 }
@@ -29,6 +37,8 @@ func windows(where keep: ([String: Any]) -> Bool) -> [[String: Any]] {
             "id": info[kCGWindowNumber as String] as? Int ?? 0,
             "layer": info[kCGWindowLayer as String] as? Int ?? 0,
             "pid": info[kCGWindowOwnerPID as String] as? Int ?? 0,
+            "owner": info[kCGWindowOwnerName as String] as? String ?? "",
+            "alpha": info[kCGWindowAlpha as String] as? Double ?? 1,
             "x": bounds["X"] ?? 0, "y": bounds["Y"] ?? 0,
             "width": bounds["Width"] ?? 0, "height": bounds["Height"] ?? 0,
         ]
@@ -107,6 +117,62 @@ func frame(_ element: AXUIElement) -> [String: Any] {
     if let extent = attribute(element, kAXSizeAttribute as String) { AXValueGetValue(extent as! AXValue, .cgSize, &size) }
     return ["name": text(element), "x": origin.x, "y": origin.y, "width": size.width, "height": size.height,
             "value": (attribute(element, kAXValueAttribute as String) as? NSNumber)?.intValue ?? NSNull()]
+}
+
+func mainWindow(_ pid: Int32) -> AXUIElement? {
+    let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute as String) as? [AXUIElement] ?? []
+    return windows.max(by: { (frame($0)["height"] as! CGFloat) < (frame($1)["height"] as! CGFloat) })
+}
+
+func point(_ x: String?, _ y: String?) -> CGPoint? {
+    guard let x = x.flatMap(Double.init), let y = y.flatMap(Double.init) else { return nil }
+    return CGPoint(x: x, y: y)
+}
+
+func mouse(_ type: CGEventType, _ at: CGPoint, clicks: Int64 = 1) {
+    let event = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: type,
+                        mouseCursorPosition: at, mouseButton: .left)
+    event?.setIntegerValueField(.mouseEventClickState, value: clicks)
+    event?.post(tap: .cghidEventTap)
+}
+
+func settle(_ what: String, _ done: () -> Bool) {
+    for _ in 0..<100 {
+        if done() { return }
+        usleep(2_000)
+    }
+    refuse("\(what) did not take")
+}
+
+func pointer(_ at: CGPoint) -> Bool {
+    guard let now = CGEvent(source: nil)?.location else { return false }
+    return abs(now.x - at.x) <= 1 && abs(now.y - at.y) <= 1
+}
+
+func button(_ down: Bool) -> Bool {
+    CGEventSource.buttonState(.hidSystemState, button: .left) == down
+}
+
+func press(_ type: CGEventType, _ at: CGPoint, clicks: Int64 = 1) {
+    if type == .leftMouseDown { held = at }
+    mouse(type, at, clicks: clicks)
+    settle("the button \(type == .leftMouseDown ? "press" : "release")") { button(type == .leftMouseDown) }
+    if type == .leftMouseUp { held = nil }
+}
+
+func moveTo(_ type: CGEventType, _ at: CGPoint) {
+    mouse(type, at)
+    settle("the move to \(Int(at.x)),\(Int(at.y))") { pointer(at) }
+}
+
+func ours(_ at: CGPoint, _ pid: pid_t) {
+    var element: AXUIElement?
+    var owner: pid_t = 0
+    if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(at.x), Float(at.y), &element) == .success,
+       let element {
+        AXUIElementGetPid(element, &owner)
+    }
+    if owner != pid { refuse("process \(owner) is under \(Int(at.x)),\(Int(at.y)), not \(pid)") }
 }
 
 let keyCodes: [String: CGKeyCode] = [
@@ -213,22 +279,41 @@ case "click-icon":
     AXValueGetValue(extent as! AXValue, .cgSize, &size)
     let at = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
     let back = CGEvent(source: nil)?.location ?? at
-    let source = CGEventSource(stateID: .hidSystemState)
-    for (type, pause) in [(CGEventType.mouseMoved, 80_000), (.leftMouseDown, 60_000), (.leftMouseUp, 80_000)] {
-        CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: .left)?
-            .post(tap: .cghidEventTap)
-        usleep(useconds_t(pause))
-    }
+    home = back
+    moveTo(.mouseMoved, at)
+    ours(at, pid)
+    press(.leftMouseDown, at)
+    press(.leftMouseUp, at)
     CGWarpMouseCursorPosition(back)
     emit(["clicked": [at.x, at.y]])
-case "escape":
+case "icon":
     trusted()
-    let source = CGEventSource(stateID: .hidSystemState)
-    for down in [true, false] {
-        CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: down)?.post(tap: .cghidEventTap)
-        usleep(40_000)
+    guard let pid = Int32(args.dropFirst().first ?? "") else { refuse("icon needs a pid") }
+    let bar = attribute(AXUIElementCreateApplication(pid), "AXExtrasMenuBar")
+    guard let item = bar.map({ children($0 as! AXUIElement) })?.first else { refuse("no menu bar icon for \(pid)") }
+    emit(frame(item))
+case "band":
+    trusted()
+    let rest = Array(args.dropFirst())
+    guard rest.count == 2, let pid = Int32(rest[0]), let bottom = Double(rest[1]), let window = mainWindow(pid)
+    else { refuse("band needs the pid of an app with a window and a bottom edge") }
+    let shown: Set<String> = ["AXStaticText", "AXButton", "AXHeading", "AXTextField", "AXTextArea", "AXLink",
+                              "AXRadioButton", "AXComboBox", "AXPopUpButton", "AXCheckBox", "AXImage"]
+    let lights: Set<String> = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"]
+    func inBand(_ element: AXUIElement, depth: Int) -> [[String: Any]] {
+        var placed = frame(element)
+        let top = placed["y"] as! CGFloat, width = placed["width"] as! CGFloat, height = placed["height"] as! CGFloat
+        if depth > deepest || (height > 0 && top >= CGFloat(bottom)) { return [] }
+        let role = attribute(element, kAXRoleAttribute as String) as? String ?? ""
+        let subrole = attribute(element, kAXSubroleAttribute as String) as? String ?? ""
+        var own: [[String: Any]] = []
+        if shown.contains(role) && !lights.contains(subrole) && width > 0 && height > 0 {
+            placed["role"] = role
+            own = [placed]
+        }
+        return own + children(element).flatMap { inBand($0, depth: depth + 1) }
     }
-    emit(["escape": true])
+    emit(inBand(window, depth: 0))
 case "find":
     trusted()
     let rest = Array(args.dropFirst())
@@ -295,9 +380,7 @@ case "size":
     let rest = Array(args.dropFirst())
     guard rest.count == 3, let pid = Int32(rest[0]), let width = Double(rest[1]), let height = Double(rest[2])
     else { refuse("size needs a pid, a width and a height") }
-    let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute as String) as? [AXUIElement] ?? []
-    guard let window = windows.max(by: { (frame($0)["height"] as! CGFloat) < (frame($1)["height"] as! CGFloat) })
-    else { refuse("no window to size") }
+    guard let window = mainWindow(pid) else { refuse("no window to size") }
     var size = CGSize(width: width, height: height)
     let result = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
     if result != .success { refuse("the window refused the size (AXError \(result.rawValue))") }
@@ -363,6 +446,173 @@ case "capture":
         if shot.terminationStatus == 0 { files.append(file) }
     }
     emit(["files": files])
+case "screen":
+    guard let primary = NSScreen.screens.first else { refuse("no screen") }
+    let display = CGDisplayBounds(CGMainDisplayID())
+    let visible = primary.visibleFrame
+    emit(["display": ["x": display.minX, "y": display.minY, "width": display.width, "height": display.height],
+          "visible": ["x": visible.minX, "y": primary.frame.maxY - visible.maxY, "width": visible.width, "height": visible.height],
+          "windows": windows { _ in true }])
+case "frame":
+    trusted()
+    guard let pid = Int32(args.dropFirst().first ?? ""), let window = mainWindow(pid) else { refuse("frame needs the pid of an app with a window") }
+    var placed = frame(window)
+    placed["minimized"] = attribute(window, kAXMinimizedAttribute as String) as? Bool ?? false
+    placed["lights"] = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton"].compactMap { kind -> [String: Any]? in
+        guard let light = attribute(window, kind) else { return nil }
+        var one = frame(light as! AXUIElement)
+        one["kind"] = kind
+        return one
+    }
+    emit(placed)
+case "place":
+    trusted()
+    let rest = Array(args.dropFirst())
+    guard rest.count == 3, let pid = Int32(rest[0]), var origin = point(rest[1], rest[2]), let window = mainWindow(pid)
+    else { refuse("place needs the pid of an app with a window, an x and a y") }
+    let result = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &origin)!)
+    if result != .success { refuse("the window refused the position (AXError \(result.rawValue))") }
+    emit(["placed": [origin.x, origin.y]])
+case "unminimize":
+    trusted()
+    guard let pid = Int32(args.dropFirst().first ?? ""), let window = mainWindow(pid) else { refuse("unminimize needs the pid of an app with a window") }
+    let result = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+    if result != .success { refuse("the window refused to come back (AXError \(result.rawValue))") }
+    emit(["unminimized": true])
+case "hit":
+    trusted()
+    let rest = Array(args.dropFirst())
+    guard rest.count == 2, let at = point(rest[0], rest[1]) else { refuse("hit needs an x and a y") }
+    var element: AXUIElement?
+    let result = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(at.x), Float(at.y), &element)
+    guard result == .success, let element else {
+        emit(["pid": NSNull(), "chain": []])
+        exit(0)
+    }
+    var owner: pid_t = 0
+    AXUIElementGetPid(element, &owner)
+    var chain: [[String: Any]] = []
+    var next: AXUIElement? = element
+    while let one = next, chain.count < 6 {
+        var link = frame(one)
+        link["role"] = attribute(one, kAXRoleAttribute as String) as? String ?? ""
+        link["subrole"] = attribute(one, kAXSubroleAttribute as String) as? String ?? ""
+        chain.append(link)
+        next = attribute(one, kAXParentAttribute as String).map { $0 as! AXUIElement }
+    }
+    emit(["pid": Int(owner), "chain": chain])
+case "click":
+    trusted()
+    let rest = Array(args.dropFirst())
+    guard rest.count == 4, let pid = Int32(rest[0]), let at = point(rest[1], rest[2]), let count = Int64(rest[3]), count > 0
+    else { refuse("click needs a pid, an x, a y and a count") }
+    let back = CGEvent(source: nil)?.location ?? at
+    home = back
+    moveTo(.mouseMoved, at)
+    ours(at, pid)
+    for click in 1...count {
+        press(.leftMouseDown, at, clicks: click)
+        press(.leftMouseUp, at, clicks: click)
+    }
+    CGWarpMouseCursorPosition(back)
+    emit(["clicked": [at.x, at.y], "count": count])
+case "drag":
+    trusted()
+    let rest = Array(args.dropFirst())
+    guard rest.count == 5, let pid = Int32(rest[0]), let from = point(rest[1], rest[2]), let to = point(rest[3], rest[4])
+    else { refuse("drag needs a pid, a start x and y and an end x and y") }
+    let back = CGEvent(source: nil)?.location ?? from
+    home = back
+    let window = mainWindow(pid)
+    func origin() -> CGPoint? {
+        guard let window, let x = frame(window)["x"] as? CGFloat, let y = frame(window)["y"] as? CGFloat else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+    let first = origin()
+    moveTo(.mouseMoved, from)
+    ours(from, pid)
+    press(.leftMouseDown, from)
+    let total = CGPoint(x: to.x - from.x, y: to.y - from.y)
+    let steps = max(1, Int((max(abs(total.x), abs(total.y)) / 3).rounded(.up)))
+    let source = CGEventSource(stateID: .hidSystemState)
+    var moving = first != nil
+    var short: [CGFloat]? = nil
+    var done = CGPoint.zero
+    var last = from
+    path: for step in 1...steps {
+        let part = CGFloat(step) / CGFloat(steps)
+        let next = CGPoint(x: (total.x * part).rounded(), y: (total.y * part).rounded())
+        last = CGPoint(x: from.x + next.x, y: from.y + next.y)
+        let event = CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: last, mouseButton: .left)
+        event?.setDoubleValueField(.mouseEventDeltaX, value: Double(next.x - done.x))
+        event?.setDoubleValueField(.mouseEventDeltaY, value: Double(next.y - done.y))
+        event?.post(tap: .cghidEventTap)
+        settle("the drag to \(Int(last.x)),\(Int(last.y))") { pointer(last) }
+        done = next
+        guard moving, let first else { continue }
+        let goal = CGPoint(x: first.x + done.x, y: first.y + done.y)
+        var now = origin() ?? first
+        var landed = false
+        for _ in 0..<40 {
+            now = origin() ?? now
+            if abs(now.x - goal.x) <= 1 && abs(now.y - goal.y) <= 1 {
+                landed = true
+                break
+            }
+            usleep(5_000)
+        }
+        if landed { continue }
+        if step == 1 && abs(now.x - first.x) <= 1 && abs(now.y - first.y) <= 1 {
+            moving = false
+            continue
+        }
+        short = [first.x + total.x - now.x, first.y + total.y - now.y]
+        break path
+    }
+    press(.leftMouseUp, last)
+    CGWarpMouseCursorPosition(back)
+    emit(["dragged": [from.x, from.y, to.x, to.y], "moved": moving, "short": short.map { $0 as Any } ?? NSNull()])
+case "scroll":
+    trusted()
+    let rest = Array(args.dropFirst())
+    guard rest.count == 4, let pid = Int32(rest[0]), let at = point(rest[1], rest[2]), let lines = Int32(rest[3])
+    else { refuse("scroll needs a pid, an x, a y and a number of lines") }
+    let back = CGEvent(source: nil)?.location ?? at
+    home = back
+    moveTo(.mouseMoved, at)
+    ours(at, pid)
+    func scrolledTo() -> Double? {
+        var element: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(at.x), Float(at.y), &element) == .success,
+              var next = element else { return nil }
+        for _ in 0..<deepest {
+            if attribute(next, kAXRoleAttribute as String) as? String == "AXScrollArea",
+               let bar = attribute(next, kAXVerticalScrollBarAttribute as String),
+               let value = attribute(bar as! AXUIElement, kAXValueAttribute as String) as? NSNumber {
+                return value.doubleValue
+            }
+            guard let parent = attribute(next, kAXParentAttribute as String) else { return nil }
+            next = parent as! AXUIElement
+        }
+        return nil
+    }
+    let before = scrolledTo()
+    let source = CGEventSource(stateID: .hidSystemState)
+    for _ in 0..<abs(lines) {
+        let wheel = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 1, wheel1: lines < 0 ? -3 : 3, wheel2: 0, wheel3: 0)
+        wheel?.location = at
+        wheel?.post(tap: .cghidEventTap)
+    }
+    var after = before
+    if before != nil {
+        for _ in 0..<50 {
+            after = scrolledTo()
+            if after != before { break }
+            usleep(4_000)
+        }
+    }
+    CGWarpMouseCursorPosition(back)
+    emit(["scrolled": lines, "moved": before == nil ? NSNull() : (after != before) as Any])
 default:
-    refuse("usage: system access|front|watch-front|idle|windows|owner-windows|press|press-group|press-one|find|group-frame|describe|capture|click-icon|escape|key|size|status-item")
+    refuse("usage: system access|front|watch-front|idle|windows|owner-windows|press|press-group|press-one|find|group-frame|describe|capture|click-icon|icon|band|key|size|status-item|screen|frame|place|unminimize|hit|click|drag|scroll")
 }

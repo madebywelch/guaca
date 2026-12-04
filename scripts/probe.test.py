@@ -1,7 +1,9 @@
+import ast
 import json
 import math
 import re
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -139,6 +141,70 @@ class EvidenceTests(unittest.TestCase):
             "menubar": {"attached": True, "panel": True, "panelVisible": False}})
         self.client.ask.assert_called_once_with("quit")
         self.client.close.assert_called_once()
+
+    def test_an_unsettled_failure_records_its_readings_redacted(self):
+        def scenario(record, scratch):
+            self.scratch = scratch
+            record.secrets.append(SECRET)
+            raise probe.Unsettled("what lies at the candidate points did not hold still in 8 readings",
+                                  {"before": [{"at": [80, 28], "why": None}], "after": [{"at": [80, 28], "why": SECRET}]})
+
+        record, entry = self.run_attempt(scenario)
+        self.assertFalse(record.passed)
+        self.assertEqual(entry["steps"][-1]["step"], "what lies at the candidate points did not hold still in 8 readings")
+        self.assertEqual(entry["steps"][-1]["detail"]["before"], [{"at": [80, 28], "why": None}])
+        self.assertNotIn(SECRET, json.dumps(entry["steps"][-1]))
+
+    def test_a_host_that_exits_leaves_the_tail_of_its_log_with_its_token_redacted(self):
+        def scenario(record, scratch):
+            self.scratch = scratch
+            host = probe.Host(scratch)
+            record.secrets.append(host.token)
+            (scratch.root / "host.log").write_text("x" * (probe.HOST_LOG_BYTES * 2) + "\nlistening\n"
+                                                   f"error: data directory is locked, token {host.token}\n"
+                                                   "opening #token=abc123\n")
+            host.proc = Mock(poll=Mock(return_value=1), returncode=1)
+            host._healthy()
+
+        record, entry = self.run_attempt(scenario)
+        self.assertEqual(entry["steps"][-1], {"step": "the scratch Host exited with status 1", "pass": False})
+        exited = self.evidence(entry)["hostExited"]
+        self.assertEqual(self.scratch.exits, [1])
+        self.assertEqual(exited["statuses"], [1])
+        self.assertEqual(exited["log"][-3:], ["listening", "error: data directory is locked, token <redacted>",
+                                              "opening #token=<redacted>"])
+        self.assertLessEqual(sum(len(line) for line in exited["log"]), probe.HOST_LOG_BYTES)
+
+    def test_a_host_that_exits_partway_through_is_recorded_when_it_is_stopped(self):
+        def scenario(record, scratch):
+            self.scratch = scratch
+            host = probe.Host(scratch)
+            host.proc = Mock(poll=Mock(return_value=3), returncode=3)
+            scratch.track(host.stop)
+            calm = probe.Host(scratch)
+            calm.proc = Mock(poll=Mock(side_effect=[None, 0, 0]), returncode=0)
+            calm.stop()
+            calm.stop()
+            record.check("the reply arrives", False)
+
+        record, entry = self.run_attempt(scenario)
+        self.assertEqual(self.evidence(entry)["hostExited"]["statuses"], [3])
+
+    def test_a_failure_with_no_host_exit_copies_no_host_log(self):
+        self.assertNotIn("hostExited", self.evidence(self.run_attempt(self.scenario)[1]))
+
+    def test_the_first_run_host_has_its_own_root_and_database(self):
+        scratch = probe.Scratch()
+        self.addCleanup(scratch.close)
+        shared, first = probe.Host(scratch), probe.Host(scratch, root=probe.own_root(scratch))
+        self.assertEqual(shared.db, scratch.host / "data/guac.db")
+        self.assertNotEqual(first.root, scratch.host)
+        self.assertEqual(first.db, first.root / "data/guac.db")
+        self.assertEqual(first.root.stat().st_mode & 0o777, 0o700)
+        self.assertNotEqual(probe.own_root(scratch), first.root)
+        with patch.object(probe.subprocess, "Popen") as popen, patch.object(probe, "wait_until"):
+            first.start()
+        self.assertEqual(popen.call_args.kwargs["env"]["GUACA_ROOT"], str(first.root))
 
     def test_non_stopping_failure_and_unique_attempt_directories(self):
         def scenario(record, scratch):
@@ -564,7 +630,7 @@ class PersonAwayTests(unittest.TestCase):
 
     def test_only_helpers_that_post_input_are_stamped(self):
         done = subprocess.CompletedProcess([], 0, '{"seconds": 9}', "")
-        for args, stamped in ((("click-icon", "7"), True), (("escape",), True), (("idle",), False),
+        for args, stamped in ((("click-icon", "7"), True), (("key", "tab"), True), (("idle",), False),
                               (("press-group", "x"), False)):
             with patch.object(probe, "run", return_value=done), \
                  patch.object(probe.time, "monotonic", return_value=55.0), \
@@ -720,6 +786,10 @@ class ScrollBarTests(unittest.TestCase):
 
     def test_a_modifier_left_down_after_a_real_key_fails_the_step(self):
         app = Mock(pid=42)
+        for name in ("has_keys", "locked"):
+            ready = patch.object(probe, name, return_value=name == "has_keys")
+            ready.start()
+            self.addCleanup(ready.stop)
         with patch.object(probe, "person_away"), patch.object(probe, "front", return_value={"pid": 42}), \
              patch.object(probe, "helper", return_value={"key": "cmd+2", "flags": 0x100100}) as helper:
             with self.assertRaisesRegex(probe.Failed, "a modifier stayed down after cmd\\+2 .*0x100000 after release"):
@@ -734,6 +804,1139 @@ class ScrollBarTests(unittest.TestCase):
         with patch.object(probe, "person_away"), patch.object(probe, "front", return_value={"pid": 42}), \
              patch.object(probe, "helper", return_value={"key": "cmd+2", "flags": 0x100}):
             probe.real_key(app, "cmd+2")
+
+
+def screen(*windows):
+    return {"display": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+            "visible": {"x": 0, "y": 25, "width": 1920, "height": 990}, "windows": list(windows)}
+
+
+def window(pid, x, y, width, height, layer=0, owner=""):
+    return {"pid": pid, "owner": owner, "layer": layer, "alpha": 1, "x": x, "y": y, "width": width, "height": height}
+
+
+OURS = window(42, 100, 100, 1280, 820, owner="Guaca Probe")
+SHIELD = window(7, 0, 0, 1920, 1080, layer=2147483631, owner="loginwindow")
+ALERT = window(9, 600, 300, 400, 200, layer=8, owner="UserNotificationCenter")
+BANNER = window(11, 1500, 40, 380, 120, layer=23, owner="NotificationCenter")
+
+
+class GuardTests(unittest.TestCase):
+    def guarded(self, seen, kind="click", ahead=42, keys=True, locked=False, after=None, place=None):
+        app = Mock(pid=42, placement=((60, 40), [("Search", 95, 26)]))
+        posted = []
+        screens = iter([seen, after or seen])
+        shown = [seen]
+
+        def helper(*args):
+            if args[0] == "access":
+                return {"locked": locked}
+            posted.append(args)
+            if args[0] == "screen":
+                shown[0] = next(screens)
+                return shown[0]
+            if args[0] == "frame":
+                ours = next(w for w in shown[0]["windows"] if w["pid"] == 42)
+                return {key: ours[key] for key in ("x", "y", "width", "height")}
+            return {}
+
+        nowhere = probe.Refused("no place on the screen keeps every target clear")
+        steps = {"click": lambda: probe.real_click(app, 700, 400, "clicking Search"),
+                 "drag": lambda: probe.real_drag(app, (700, 400), (760, 440), "dragging the header"),
+                 "scroll": lambda: probe.real_scroll(app, 700, 400, -4, "scrolling the log")}
+        with patch.object(probe, "helper", side_effect=helper), patch.object(probe, "person_away"), \
+             patch.object(probe, "front", return_value={"pid": ahead, "bundle": "com.apple.finder"}), \
+             patch.object(probe, "has_keys", return_value=keys), \
+             patch.object(probe, "place_window", side_effect=place or nowhere) as placing, \
+             patch.object(probe, "wait_quietly", side_effect=lambda check, _: check() or None):
+            try:
+                steps[kind]()
+            except probe.Refused as why:
+                self.placing, self.posted = placing, posted
+                return str(why), [args[0] for args in posted]
+        self.placing, self.posted = placing, posted
+        return None, [args[0] for args in posted]
+
+
+    def test_a_full_display_overlay_is_looked_through_to_the_window_below(self):
+        dock = window(5, 0, 0, 1920, 1080, layer=20, owner="Dock")
+        self.assertIsNone(probe.in_the_way(screen(SHIELD, dock, OURS), 700, 400, 42, OURS))
+
+    def test_a_full_display_window_of_any_other_owner_is_in_the_way(self):
+        cover = window(13, 0, 0, 1920, 1080, layer=20, owner="ScreenSaverEngine")
+        self.assertEqual(probe.in_the_way(screen(cover, OURS), 700, 400, 42, OURS),
+                         "a window of ScreenSaverEngine (layer 20) is over 700,400")
+        self.assertIsNone(probe.in_the_way(screen({**cover, "alpha": 0}, OURS), 700, 400, 42, OURS))
+
+    def test_a_click_on_the_status_item_is_refused_when_locked_or_covered_and_posted_when_clear(self):
+        icon = {"x": 1700, "y": 2, "width": 24, "height": 22}
+        item = window(42, 1700, 0, 24, 30, layer=25, owner="Guaca Probe")
+        menu = window(14, 1500, 0, 300, 200, layer=101, owner="Control Center")
+        bar = window(0, 0, 0, 1920, 30, layer=24, owner="Window Server")
+        items = window(0, 1600, 0, 300, 30, layer=25, owner="Window Server")
+        desk = window(0, 0, 0, 1920, 1080, layer=-2147483602, owner="Window Server")
+        alert = window(9, 1600, 0, 300, 200, layer=0, owner="UserNotificationCenter")
+        badge = window(15, 1690, 0, 60, 40, layer=26, owner="Bartender")
+        ours = {"pid": 42, "chain": [{"role": "AXMenuBarItem", "subrole": "", "name": "", **icon}]}
+        clock = {"pid": 77, "chain": [{"role": "AXMenuBarItem", "subrole": "", "name": "", **icon}]}
+        wrong = {"pid": 42, "chain": [{"role": "AXMenuBar", "subrole": "", "name": "", **icon}]}
+        posted = ["icon", "screen", "hit", "click-icon"]
+        for seen, locked, hit, outcome, calls_made in (
+                (screen(item), True, ours, "clicking the icon: the screen is locked", []),
+                (screen(menu, item), False, ours,
+                 "clicking the icon: a window of Control Center (layer 101) is over 1712,13", ["icon", "screen"]),
+                (screen(badge, items, bar, desk), False, ours,
+                 "clicking the icon: a window of Bartender (layer 26) is over 1712,13", ["icon", "screen"]),
+                (screen(items, bar, alert, desk), False, ours, None, posted),
+                (screen(items, bar), False, clock, "clicking the icon: Accessibility finds AXMenuBarItem of process 77 "
+                 "at 1712,13, not the test build's menu bar icon", posted[:3]),
+                (screen(items, bar), False, wrong, "clicking the icon: Accessibility finds AXMenuBar of process 42 "
+                 "at 1712,13, not the test build's menu bar icon", posted[:3]),
+                (screen(items, bar), False, ours, None, posted),
+                (screen(SHIELD, item), False, ours, None, posted)):
+            calls = []
+
+            def helper(*args):
+                if args[0] == "access":
+                    return {"locked": locked}
+                calls.append(args[0])
+                return {"icon": icon, "screen": seen, "hit": hit}.get(args[0], {})
+
+            with self.subTest(outcome=outcome), patch.object(probe, "helper", side_effect=helper), \
+                 patch.object(probe, "person_away"):
+                try:
+                    probe.real_click_icon(Mock(pid=42), "clicking the icon")
+                    why = None
+                except probe.Refused as refused:
+                    why = str(refused)
+                self.assertEqual((why, calls), (outcome, calls_made))
+
+    def test_a_drag_that_falls_short_reports_how_far(self):
+        short = {"dragged": [700, 400, 760, 440], "short": [15, 10]}
+        with patch.object(probe, "person_away"), patch.object(probe, "cleared", side_effect=lambda app, x, y, what: (x, y)), \
+             patch.object(probe, "helper", return_value=short) as helper:
+            self.assertEqual(probe.real_drag(Mock(pid=42), (700, 400), (760, 440), "dragging the header"), short)
+        self.assertEqual(helper.call_args.args, ("drag", "42", "700.0", "400.0", "760.0", "440.0"))
+
+    def test_every_helper_that_posts_input_is_called_only_from_a_guard(self):
+        guards = {"real_click", "real_drag", "real_scroll", "real_key", "real_click_icon"}
+        tree = ast.parse(Path(probe.__file__).read_text())
+        unguarded = []
+        for function in ast.walk(tree):
+            if not isinstance(function, ast.FunctionDef) or function.name in guards:
+                continue
+            for call in ast.walk(function):
+                if (isinstance(call, ast.Call) and getattr(call.func, "id", None) == "helper" and call.args
+                        and isinstance(call.args[0], ast.Constant) and call.args[0].value in probe.REAL_INPUT):
+                    unguarded.append((function.name, call.args[0].value))
+        self.assertEqual(unguarded, [])
+
+    def test_a_foreign_alert_over_the_point_is_named(self):
+        self.assertEqual(probe.in_the_way(screen(ALERT, OURS), 700, 400, 42, OURS),
+                         "a window of UserNotificationCenter (layer 8) is over 700,400")
+        self.assertIsNone(probe.in_the_way(screen(ALERT, OURS), 300, 400, 42, OURS))
+
+    def test_a_point_over_another_window_of_the_test_build_is_in_the_way(self):
+        tooltip = window(42, 650, 380, 120, 30, layer=101, owner="Guaca Probe")
+        self.assertEqual(probe.in_the_way(screen(tooltip, OURS), 700, 400, 42, OURS),
+                         "a window of the test build other than its main window (layer 101) is over 700,400")
+        self.assertIsNone(probe.in_the_way(screen(tooltip, OURS), 300, 400, 42, OURS))
+
+    def test_a_point_on_no_window_is_named(self):
+        self.assertEqual(probe.in_the_way(screen(SHIELD, OURS), 1800, 1000, 42, OURS), "no window is at 1800,1000")
+
+    def test_input_over_a_foreign_window_that_no_place_clears_is_refused_before_any_event_is_posted(self):
+        for kind in ("click", "drag", "scroll"):
+            with self.subTest(kind=kind):
+                why, posted = self.guarded(screen(ALERT, OURS), kind)
+                self.assertIn("UserNotificationCenter (layer 8) is over 700,400, and moving the window did not help: "
+                              "no place on the screen keeps every target clear", why)
+                self.assertEqual(posted, ["screen", "frame", "frame"])
+
+    def test_a_covered_target_moves_the_window_with_it_added_and_is_posted_where_it_now_is(self):
+        moved_to = window(42, 500, 30, 1280, 820, owner="Guaca Probe")
+        for kind, what in (("click", "clicking Search"), ("drag", "dragging the header"), ("scroll", "scrolling the log")):
+            with self.subTest(kind=kind):
+                why, posted = self.guarded(screen(ALERT, OURS), kind, after=screen(ALERT, moved_to),
+                                           place=lambda app, reach, points: moved_to)
+                self.assertIsNone(why)
+                self.assertEqual(posted, ["screen", "frame", "frame", "screen", "frame", kind])
+                self.assertEqual(self.placing.call_args.args[1:], ((60, 40), [("Search", 95, 26), (what, 600, 300)]))
+                self.assertEqual(self.posted[-1][1:4], ("42", "1100.0", "330.0"))
+        self.assertEqual(self.posted[-1][1:], ("42", "1100.0", "330.0", "-4"))
+        self.guarded(screen(ALERT, OURS), "drag", after=screen(ALERT, moved_to), place=lambda app, reach, points: moved_to)
+        self.assertEqual(self.posted[-1][1:], ("42", "1100.0", "330.0", "1160.0", "370.0"))
+
+    def test_input_while_the_screen_is_locked_is_refused_though_the_shield_is_looked_through(self):
+        why, posted = self.guarded(screen(SHIELD, OURS), locked=True)
+        self.assertEqual((why, posted), ("clicking Search: the screen is locked", []))
+        with patch.object(probe, "person_away"), patch.object(probe, "locked", return_value=True), \
+             patch.object(probe, "helper") as helper:
+            with self.assertRaisesRegex(probe.Refused, "pressing tab: the screen is locked"):
+                probe.real_key(Mock(pid=42), "tab")
+        helper.assert_not_called()
+
+    def test_input_while_another_app_is_in_front_is_refused(self):
+        why, posted = self.guarded(screen(OURS), ahead=99)
+        self.assertEqual(why, "clicking Search: com.apple.finder is in front, not the test build")
+        self.assertEqual(posted, ["screen", "frame"])
+
+    def test_input_while_the_main_window_lacks_the_keyboard_is_refused(self):
+        why, posted = self.guarded(screen(OURS), keys=False)
+        self.assertEqual(why, "clicking Search: the test build's main window does not have the keyboard")
+        self.assertEqual(posted, ["screen", "frame"])
+
+    def test_clear_input_is_posted_once(self):
+        for kind in ("click", "drag", "scroll"):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.guarded(screen(SHIELD, OURS), kind), (None, ["screen", "frame", kind]))
+
+    def test_a_real_key_needs_the_window_it_is_for_to_have_the_keyboard(self):
+        app = Mock(pid=42)
+        with patch.object(probe, "person_away"), patch.object(probe, "front", return_value={"pid": 42}), \
+             patch.object(probe, "has_keys", return_value=False) as keys, patch.object(probe, "locked", return_value=False), \
+             patch.object(probe, "wait_quietly", side_effect=lambda check, _: check() or None), \
+             patch.object(probe, "helper") as helper:
+            with self.assertRaisesRegex(probe.Refused, "pressing tab: the test build's menubar window does not have"):
+                probe.real_key(app, "tab", "menubar")
+        keys.assert_called_with(app, "menubar")
+        helper.assert_not_called()
+
+    def test_mouse_input_is_stamped_as_the_probe_own_input(self):
+        done = subprocess.CompletedProcess([], 0, '{"clicked": [1, 2]}', "")
+        for name in ("click", "drag", "scroll"):
+            with patch.object(probe, "run", return_value=done), \
+                 patch.object(probe.time, "monotonic", return_value=31.0), \
+                 patch.object(probe, "HELPER", Mock(exists=Mock(return_value=True), stat=Mock(return_value=Mock(st_mtime=2)))), \
+                 patch.object(probe, "HELPER_SOURCE", Mock(stat=Mock(return_value=Mock(st_mtime=1)))), \
+                 patch.dict(probe.OWN_INPUT, {"at": -1.0}):
+                probe.helper(name, "1", "2", "1")
+                self.assertEqual(probe.OWN_INPUT["at"], 31.0, name)
+
+
+MINI = {"display": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+        "visible": {"x": 0, "y": 30, "width": 1920, "height": 1050}}
+STRIP = window(0, 0, 0, 1920, 30, layer=24, owner="Window Server")
+ICON = window(4, 1700, 0, 30, 30, layer=25, owner="Control Center")
+STUCK = window(9, 830, 188, 260, 250, layer=8, owner="UserNotificationCenter")
+BELOW = window(3, 0, 30, 1920, 1050, owner="Terminal")
+TARGETS = [("Search", 200, 28), ("the log", 640, 700)]
+
+
+class PlacementTests(unittest.TestCase):
+    def test_only_windows_above_the_test_build_and_inside_the_visible_frame_obstruct_it(self):
+        seen = {**MINI, "windows": [STRIP, ICON, SHIELD, STUCK, OURS, BELOW]}
+        self.assertEqual(probe.obstructions(seen, 42), [STUCK])
+
+    def test_the_first_candidate_keeps_every_target_clear_of_an_alert_the_window_cannot_avoid(self):
+        spots = probe.candidates(1280, 820, MINI["visible"], [STUCK], (320, 130), TARGETS)
+        self.assertEqual(probe.covering(spots[0], TARGETS, [STUCK]), [])
+        self.assertTrue(probe.overlaps({"x": spots[0][0], "y": spots[0][1], "width": 1280, "height": 820}, STUCK))
+        self.assertIn((0, 30), spots)
+        self.assertEqual(probe.covering((700, 170), TARGETS, [STUCK]), [("Search", "UserNotificationCenter")])
+
+    def test_with_no_targets_the_least_covered_place_comes_first(self):
+        corner = window(9, 1700, 900, 200, 150, layer=8)
+        spot = probe.candidates(1280, 820, MINI["visible"], [corner], (600, 200), [])[0]
+        self.assertEqual(probe.overlap_area({"x": spot[0], "y": spot[1], "width": 1280, "height": 820}, corner), 0)
+
+    def placed(self, first, live, points=TARGETS, at=(320, 130), size=(1280, 820)):
+        moves = []
+
+        def helper(*args):
+            if args[0] == "screen":
+                return {**MINI, "windows": live(moves)} if moves or helper.read else {**MINI, "windows": first}
+            if args[0] == "place":
+                moves.append((float(args[2]), float(args[3])))
+                return {}
+            x, y = moves[-1] if moves else at
+            return {"x": x, "y": y, "width": size[0], "height": size[1]}
+
+        helper.read = False
+
+        def screen_then(*args):
+            value = helper(*args)
+            if args[0] == "screen":
+                helper.read = True
+            return value
+
+        with patch.object(probe, "helper", side_effect=screen_then):
+            try:
+                return probe.place_window(Mock(pid=42), points=points), moves
+            except probe.Refused as why:
+                return str(why), moves
+
+    def ours_at(self, moves):
+        x, y = moves[-1] if moves else (320, 130)
+        return window(42, x, y, 1280, 820)
+
+    def test_a_place_whose_targets_are_clear_when_measured_is_kept(self):
+        frame, moves = self.placed([STUCK, OURS], lambda moves: [STRIP, STUCK, self.ours_at(moves)])
+        self.assertEqual(len(moves), 1)
+        self.assertEqual(probe.covering(moves[0], TARGETS, [STUCK]), [])
+        self.assertEqual((frame["x"], frame["y"]), moves[0])
+
+    def test_a_target_found_covered_when_measured_moves_the_window_on(self):
+        first = probe.candidates(1280, 820, MINI["visible"], [STUCK], (320, 130), TARGETS)[0]
+        late = window(10, first[0] + 180, first[1] + 8, 40, 40, layer=8, owner="SecurityAgent")
+        frame, moves = self.placed([STUCK, OURS], lambda moves: [late, STUCK, self.ours_at(moves)])
+        self.assertEqual(moves[0], first)
+        self.assertGreater(len(moves), 1)
+        self.assertEqual(probe.covering((frame["x"], frame["y"]), TARGETS, [late, STUCK]), [])
+
+    def test_no_place_that_clears_every_target_is_refused_naming_the_window_and_the_target(self):
+        wall = window(9, 0, 30, 1920, 400, layer=8, owner="UserNotificationCenter")
+        why, moves = self.placed([wall, OURS], lambda moves: [wall, self.ours_at(moves)])
+        self.assertTrue(why.startswith("no place on the screen keeps every target clear; at the best one, "
+                                       "a window of UserNotificationCenter (layer 8) is over"), why)
+        self.assertTrue(why.endswith("(Search)"), why)
+        self.assertLessEqual(len(moves), probe.PLACES)
+
+    def test_a_spot_macos_will_not_take_moves_the_window_on_to_the_next_candidate(self):
+        moves = []
+
+        def helper(*args):
+            if args[0] == "screen":
+                return {**MINI, "windows": [STUCK, self.ours_at(moves[1:])]}
+            if args[0] == "place":
+                moves.append((float(args[2]), float(args[3])))
+                return {}
+            x, y = moves[-1] if len(moves) > 1 else (320, 130)
+            return {"x": x, "y": y, "width": 1280, "height": 820}
+
+        with patch.object(probe, "helper", side_effect=helper), \
+             patch.object(probe, "wait_quietly", side_effect=lambda check, _: check() or None):
+            frame = probe.place_window(Mock(pid=42), points=TARGETS)
+        self.assertEqual(len(moves), 2)
+        self.assertEqual((frame["x"], frame["y"]), moves[1])
+
+        def stuck(*args):
+            return {**MINI, "windows": [STUCK, window(42, 700, 170, 1280, 820)]} if args[0] == "screen" else (
+                {} if args[0] == "place" else {"x": 700, "y": 170, "width": 1280, "height": 820})
+
+        with patch.object(probe, "helper", side_effect=stuck), \
+             patch.object(probe, "wait_quietly", side_effect=lambda check, _: check() or None):
+            with self.assertRaisesRegex(probe.Refused, "at the best one, macOS kept it at 700,170 instead of .* \\(the window\\)"):
+                probe.place_window(Mock(pid=42), points=TARGETS)
+
+    def test_without_targets_the_window_goes_to_the_least_covered_place_once(self):
+        frame, moves = self.placed([STUCK, OURS], lambda moves: [STUCK, self.ours_at(moves)], points=())
+        self.assertLessEqual(len(moves), 1)
+
+    def test_a_window_that_will_be_dragged_keeps_clear_of_every_screen_edge_before_and_after_the_drag(self):
+        self.assertEqual(probe.inset(MINI["visible"], 960, 640, probe.EDGE_MARGIN),
+                         {"x": 100, "y": 130, "width": 1720, "height": 850})
+        self.assertEqual(probe.inset(MINI["visible"], 1340, 860, probe.EDGE_MARGIN),
+                         {"x": 100, "y": 125, "width": 1720, "height": 860})
+        self.assertEqual(probe.inset(MINI["visible"], 1340, 860, 0), MINI["visible"])
+        moves = []
+
+        def helper(*args):
+            if args[0] == "screen":
+                return {**MINI, "windows": [OURS]}
+            if args[0] == "place":
+                moves.append((float(args[2]), float(args[3])))
+                return {}
+            x, y = moves[-1] if moves else (0, 66)
+            return {"x": x, "y": y, "width": 900, "height": 600}
+
+        with patch.object(probe, "helper", side_effect=helper):
+            frame = probe.place_window(Mock(pid=42), (60, 40))
+        visible = MINI["visible"]
+        self.assertGreaterEqual(frame["x"] - visible["x"], probe.EDGE_MARGIN)
+        self.assertGreaterEqual(frame["y"] - visible["y"], probe.EDGE_MARGIN)
+        self.assertGreaterEqual(visible["x"] + visible["width"] - (frame["x"] + 960), probe.EDGE_MARGIN)
+        self.assertGreaterEqual(visible["y"] + visible["height"] - (frame["y"] + 640), probe.EDGE_MARGIN)
+        with patch.object(probe, "helper", side_effect=helper):
+            moves.clear()
+            self.assertEqual((probe.place_window(Mock(pid=42))["x"], moves), (0, []))
+
+    def test_a_window_too_big_for_the_visible_frame_is_refused(self):
+        why, moves = self.placed([OURS], lambda moves: [OURS], size=(2000, 820))
+        self.assertEqual(why, "a 2000 by 820 window does not fit inside the menu bar and the Dock")
+        self.assertEqual(moves, [])
+
+
+LIGHT_FRAMES = [{"kind": kind, "x": 113 + 20 * index, "y": 118, "width": 14, "height": 16}
+                for index, kind in enumerate(("AXCloseButton", "AXMinimizeButton", "AXZoomButton"))]
+FRAME = {"x": 100, "y": 100, "width": 1280, "height": 820, "minimized": False, "lights": LIGHT_FRAMES}
+
+
+def page_box(left, top, width, height):
+    return {"left": left, "top": top, "right": left + width, "bottom": top + height, "width": width,
+            "viewport": {"width": 1280, "height": 820}}
+
+
+class ChromeTests(unittest.TestCase):
+    def test_lengths_are_read_from_the_tokens_in_rem_or_px(self):
+        self.assertEqual(probe.css_length("frame-head-h", ":root {\n  --frame-head-h: 3.5rem;\n}"), 56)
+        self.assertEqual(probe.css_length("topbar-h", ".topbar {\n  --topbar-h: 44px;\n}"), 44)
+        with self.assertRaises(SystemExit):
+            probe.css_length("frame-head-h", ":root {\n  --frame-head-h: calc(2rem + 4px);\n}")
+        self.assertEqual((probe.HEAD, probe.TOPBAR), (56, 44))
+
+    def test_a_control_under_a_light_is_an_overlap_and_one_beside_it_is_not(self):
+        under = {**probe.screen_rect(FRAME, page_box(30, 14, 30, 24)), "role": "button", "name": "Search"}
+        beside = {**probe.screen_rect(FRAME, page_box(80, 14, 30, 24)), "role": "button", "name": "Search"}
+        self.assertEqual(probe.light_overlaps(LIGHT_FRAMES, [under]),
+                         [{"light": "AXMinimizeButton", "role": "button", "name": "Search"},
+                          {"light": "AXZoomButton", "role": "button", "name": "Search"}])
+        self.assertEqual(probe.light_overlaps(LIGHT_FRAMES, [beside]), [])
+
+    def test_a_hit_names_the_control_or_lands_on_a_light(self):
+        chain = [{"role": "AXStaticText", "subrole": "", "name": "Conversation"},
+                 {"role": "AXButton", "subrole": "", "name": "Conversation"}]
+        self.assertTrue(probe.hit_is(chain, "Conversation"))
+        self.assertFalse(probe.hit_is(chain, "Now"))
+        self.assertFalse(probe.on_light(chain))
+        self.assertTrue(probe.on_light([{"role": "AXButton", "subrole": "AXZoomButton", "name": ""}]))
+
+    def test_a_window_moved_resized_or_minimized_has_moved(self):
+        self.assertFalse(probe.moved(FRAME, {**FRAME, "x": 100.5}))
+        self.assertTrue(probe.moved(FRAME, {**FRAME, "x": 160}))
+        self.assertTrue(probe.moved(FRAME, {**FRAME, "height": 1015}))
+        self.assertTrue(probe.moved(FRAME, {**FRAME, "minimized": True}))
+
+    def test_the_first_run_is_connected_to_without_agents(self):
+        documents = iter([1, 1, 2, 2])
+        asked = []
+
+        def page(window, do, **call):
+            asked.append((do, call.get("name")))
+            if do == "ready":
+                return {"loaded": "complete", "since": next(documents)}
+            if do == "view":
+                return {"agents": []}
+            if do == "find":
+                return {"count": int(call["name"] == "Connect your AI")}
+            return None
+
+        probe.connect(Mock(client=Mock(page=Mock(side_effect=page))), Mock(origin="http://127.0.0.1:1", token="t"), [])
+        self.assertIn(("find", "Connect your AI"), asked)
+        self.assertNotIn(("find", "App settings"), asked)
+
+    def lights(self, boxes, hit_chain, after=FRAME, misses=0, effect=True, native=(), keys=True, later=None,
+               text_only=False):
+        record = probe.Record("lights", 1, [])
+        names = {}
+        for role, name, _ in boxes:
+            names.setdefault(role, []).append(name)
+        clicked = []
+
+        def page(window, do, role=None, name=None, **_):
+            if do == "find":
+                shown = names.get(role, []) + (["Search"] if role == "dialog" and clicked and effect else [])
+                return {"names": shown, "count": shown.count(name)}
+            if do in ("view", "focus"):
+                return {}
+            if do == "text":
+                return "Search is open" if clicked and (effect or (text_only and role is None)) else "Manager"
+            return next(box for r, n, box in boxes if (r, n) == (role, name))
+
+        hits = [{"pid": None, "chain": []}] * misses + [{"pid": 42, "chain": hit_chain}]
+        self.looked = 0
+        bands = [list(native), list(native if later is None else later)]
+
+        def helper(*args):
+            if args[0] == "band":
+                return bands[0] if not clicked else bands[1]
+            if args[0] != "hit":
+                return dict(after if clicked else FRAME)
+            self.looked += 1
+            return hits[min(self.looked, len(hits)) - 1]
+
+        self.stills = []
+
+        def still(what, read):
+            self.stills.append(what)
+            return read()
+
+        def poll(check, seconds):
+            for _ in range(5):
+                if (found := check()):
+                    return found
+            return None
+
+        app = Mock(pid=42, client=Mock(page=Mock(side_effect=page)))
+        with patch.object(probe, "helper", side_effect=helper), \
+             patch.object(probe, "real_click", side_effect=lambda *_: clicked.append(True)) as click, \
+             patch.object(probe, "has_keys", return_value=keys), patch.object(probe, "real_key") as key, \
+             patch.object(probe, "held_still", side_effect=still), \
+             patch.object(probe, "cleared", side_effect=lambda app, x, y, what: (x, y)), \
+             patch.object(probe, "wait_quietly", side_effect=poll), patch.object(probe, "settle_view"):
+            try:
+                probe.lights_at(record, app, None, "default", FRAME, 56)
+            except probe.Failed:
+                pass
+        self.key = key
+        return record, click
+
+    def test_a_click_that_changes_nothing_on_the_page_fails_and_escape_is_posted_only_with_the_keyboard(self):
+        search = [("button", "Search", page_box(80, 14, 30, 24))]
+        mine = [{"role": "AXButton", "subrole": "", "name": "Search"}]
+        record, _ = self.lights(search, mine, effect=False)
+        self.assertFalse(record.passed)
+        self.assertIn({"step": "default: a real click on Search opens, selects or focuses something", "pass": False,
+                       "detail": {"view": {}, "focus": {}}}, record.steps)
+        self.key.assert_called_once()
+        self.assertEqual(self.key.call_args.args[1:], ("escape",))
+        record, _ = self.lights(search, mine, keys=False)
+        self.assertTrue(record.passed, record.steps)
+        self.key.assert_not_called()
+
+    def test_page_text_that_changes_elsewhere_does_not_prove_a_click_and_the_page_is_steady_first(self):
+        search = [("button", "Search", page_box(80, 14, 30, 24))]
+        mine = [{"role": "AXButton", "subrole": "", "name": "Search"}]
+        record, _ = self.lights(search, mine, effect=False, text_only=True)
+        self.assertFalse(record.passed)
+        record, _ = self.lights(search, mine)
+        self.assertTrue(record.passed, record.steps)
+        self.assertIn("the page holds still before the click", self.stills)
+
+    def test_an_unnamed_control_beside_the_lights_is_found_by_its_frame_and_clicked(self):
+        icon = {"x": 290, "y": 112, "width": 28, "height": 28, "role": "AXButton", "name": ""}
+        chain = [{"role": "AXButton", "subrole": "", "name": "", "x": 290, "y": 112, "width": 28, "height": 28}]
+        record, click = self.lights([], chain, native=[icon])
+        self.assertTrue(record.passed, record.steps)
+        click.assert_called_once()
+        self.assertEqual(click.call_args.args[1:3], (304.0, 126.0))
+        self.assertIn("default: a real click on the unnamed AXButton at 204,26 lands on it, not on a light, "
+                      "and leaves the window where it was", [step["step"] for step in record.steps])
+        elsewhere = [{**chain[0], "x": 400}]
+        record, _ = self.lights([], elsewhere, native=[icon])
+        self.assertFalse(record.passed)
+
+    def test_two_same_named_controls_are_each_clicked_and_one_left_over_fails(self):
+        left = {"x": 290, "y": 112, "width": 28, "height": 28, "role": "AXButton", "name": "Copy"}
+        right = {**left, "x": 330}
+        chain = [{"role": "AXButton", "subrole": "", "name": "", "x": 290, "y": 112, "width": 28, "height": 28}]
+        record, click = self.lights([], chain, native=[left, right])
+        self.assertEqual(click.call_count, 2)
+        record, click = self.lights([], chain, native=[left], later=[left, right])
+        self.assertEqual(click.call_count, 1)
+        self.assertIn({"step": "default: every control in the top band took a click", "pass": False,
+                       "detail": ["the unnamed AXButton at 244,26"]}, record.steps)
+
+    def test_plain_text_under_a_light_fails_though_the_page_names_no_control_there(self):
+        about = {"x": 125, "y": 120, "width": 120, "height": 14, "role": "AXStaticText", "name": "Independent agent",
+                 "value": None}
+        record, click = self.lights([], [], native=[about])
+        self.assertFalse(record.passed)
+        crossed = next(step for step in record.steps if "no light overlaps" in step["step"])
+        self.assertIn({"light": "AXCloseButton", "role": "AXStaticText", "name": "Independent agent"}, crossed["detail"])
+        click.assert_not_called()
+        record, _ = self.lights([], [], native=[{**about, "x": 300}])
+        self.assertTrue(record.passed, record.steps)
+
+    def test_a_click_beside_the_lights_that_lands_on_its_control_passes(self):
+        record, click = self.lights([("button", "Search", page_box(80, 14, 30, 24)),
+                                     ("heading", "Manager", page_box(300, 400, 80, 24))],
+                                    [{"role": "AXButton", "subrole": "", "name": "Search"}])
+        self.assertTrue(record.passed, record.steps)
+        click.assert_called_once()
+        self.assertEqual(click.call_args.args[1:3], (195.0, 126.0))
+
+    def test_a_hit_that_finds_nothing_at_first_is_looked_at_again_and_a_lasting_miss_fails_naming_it(self):
+        search = [("button", "Search", page_box(80, 14, 30, 24))]
+        mine = [{"role": "AXButton", "subrole": "", "name": "Search"}]
+        record, click = self.lights(search, mine, misses=2)
+        self.assertTrue(record.passed, record.steps)
+        self.assertEqual(self.looked, 3)
+        record, _ = self.lights(search, mine, misses=9)
+        self.assertFalse(record.passed)
+        self.assertEqual(self.looked, 5)
+        landed = next(step for step in record.steps if "lands on it" in step["step"])
+        self.assertEqual(landed["detail"]["hit"], {"pid": None, "chain": []})
+
+    def test_a_click_that_lands_on_a_light_or_moves_the_window_fails(self):
+        on_light = [{"role": "AXButton", "subrole": "AXZoomButton", "name": "Search"}]
+        record, _ = self.lights([("button", "Search", page_box(80, 14, 30, 24))], on_light)
+        self.assertFalse(record.passed)
+        mine = [{"role": "AXButton", "subrole": "", "name": "Search"}]
+        record, _ = self.lights([("button", "Search", page_box(80, 14, 30, 24))], mine, {**FRAME, "y": 160})
+        self.assertFalse(record.passed)
+
+    def test_the_window_is_placed_to_keep_the_band_controls_clear_before_each_window_is_checked(self):
+        boxes = [{"role": "button", "name": "Search", **page_box(80, 14, 30, 24)},
+                 {"role": "heading", "name": "Manager", **page_box(300, 16, 90, 24)}]
+        self.assertEqual([(probe.control_label(c), *probe.center(c)) for c in probe.band_controls(FRAME, boxes, [])],
+                         [("Search", 95.0, 26.0)])
+        record = probe.Record("lights", 1, [])
+        stepped = []
+        at = Mock(app=Mock(pid=42))
+        window = Mock(__enter__=Mock(return_value=at), __exit__=Mock(return_value=False))
+        order = []
+        shared = Mock(token="t", stop=Mock(side_effect=lambda: order.append("stop")))
+        window.__enter__.side_effect = lambda: order.append("open") or at
+        with patch.object(probe, "Host", return_value=shared), patch.object(probe, "AtWindow", return_value=window) as probe_windows, \
+             patch.object(probe, "sized", return_value=FRAME), patch.object(probe, "open_agent"), \
+             patch.object(probe, "placed", side_effect=lambda app, points, reach: {**FRAME, "x": 0, "y": 30}) as place:
+            probe.across_chrome(record, Mock(), "clicking", (60, 40), lambda app, host, frame, band: [("Search", 95, band)],
+                                lambda app, host, tag, frame, band: stepped.append((tag, frame["x"], frame["y"], band)))
+        self.assertEqual([c.args[1:] for c in place.call_args_list],
+                         [([("Search", 95, 56)], (60, 40))] * 2 + [([("Search", 95, 44)], (60, 40))])
+        self.assertEqual(stepped, [("default", 0, 30, 56), ("compact", 0, 30, 56), ("first run", 0, 30, 44)])
+        self.assertEqual([(c.kwargs["folder"], c.kwargs["model"], c.kwargs["seeded"]) for c in probe_windows.call_args_list],
+                         [("default", probe.StandIn, True), ("compact", probe.StandIn, True), ("first-run", None, False)])
+        self.assertEqual(order[:4], ["open", "open", "stop", "open"])
+
+    def test_a_heading_under_a_light_fails_and_is_never_clicked(self):
+        record, click = self.lights([("heading", "Manager", page_box(10, 14, 80, 24))], [])
+        self.assertFalse(record.passed)
+        click.assert_not_called()
+
+
+class DragStripTests(unittest.TestCase):
+    def test_empty_points_keep_their_distance_from_every_control_column(self):
+        points = probe.empty_points((0, 248), 28, [(10, 70), (150, 230)])
+        self.assertEqual([x for x, _ in points], [80, 104, 128])
+        self.assertEqual({y for _, y in points}, {28})
+        self.assertEqual(probe.empty_points((0, 100), 28, [(0, 100)]), [])
+
+    def test_columns_come_from_band_controls_short_landmarks_and_lights_but_not_tall_landmarks(self):
+        boxes = [{"role": "button", "name": "Search", **page_box(120, 12, 28, 28)},
+                 {"role": "navigation", "name": "Window", **page_box(100, 6, 140, 40)},
+                 {"role": "navigation", "name": "Agent conversations", **page_box(0, 0, 248, 700)}]
+        self.assertEqual(probe.blocked_columns(boxes, LIGHT_FRAMES[:1], FRAME, 56), [(120, 148), (100, 240), (13, 27)])
+
+    def test_three_points_are_spread_across_a_strip(self):
+        self.assertEqual(probe.spread(list(range(10))), [0, 4, 9])
+        self.assertEqual(probe.spread([5, 6]), [5, 6])
+
+    def test_a_point_is_empty_only_on_a_bare_part_of_the_test_build(self):
+        group = {"role": "AXGroup", "subrole": "", "name": ""}
+        self.assertTrue(probe.bare({"pid": 42, "chain": [group, {"role": "AXWebArea", "name": ""}]}, 42))
+        self.assertFalse(probe.bare({"pid": 7, "chain": [group]}, 42))
+        self.assertFalse(probe.bare({"pid": 42, "chain": [{"role": "AXStaticText", "name": "Manager"}, group]}, 42))
+        self.assertFalse(probe.bare({"pid": 42, "chain": [group, {"role": "AXButton", "name": "Now"}]}, 42))
+        self.assertFalse(probe.bare({"pid": 42, "chain": [{"role": "AXButton", "subrole": "AXCloseButton", "name": ""}]}, 42))
+        self.assertFalse(probe.bare({"pid": 42, "chain": []}, 42))
+
+    def test_a_window_follows_a_drag_only_by_its_delta_and_size(self):
+        self.assertTrue(probe.followed(FRAME, {**FRAME, "x": 161, "y": 139}))
+        self.assertFalse(probe.followed(FRAME, FRAME))
+        self.assertFalse(probe.followed(FRAME, {**FRAME, "x": 160, "y": 140, "width": 1340}))
+        self.assertFalse(probe.followed(FRAME, {**FRAME, "x": 160, "y": 100}))
+        self.assertFalse(probe.followed(FRAME, {**FRAME, "x": 160, "y": 180}))
+
+    def test_a_point_under_another_app_window_is_not_empty_though_accessibility_finds_it_bare(self):
+        bare = {"pid": 42, "chain": [{"role": "AXGroup", "subrole": "", "name": ""}]}
+        seen = screen(window(9, 195, 100, 200, 60, layer=8, owner="UserNotificationCenter"), OURS)
+        with patch.object(probe, "helper", side_effect=lambda *args: seen if args[0] == "screen" else bare) as helper:
+            found, rejected = probe.empty_in(Mock(pid=42), FRAME, [(80, 28), (104, 28)])
+        self.assertEqual(found, [(80, 28)])
+        self.assertEqual(rejected, [{"at": [104, 28], "why": "a window of UserNotificationCenter (layer 8) is over 204,128"}])
+        self.assertEqual([c.args[0] for c in helper.call_args_list], ["screen", "hit", "screen", "hit"])
+
+    def test_points_are_judged_once_what_lies_there_holds_still_and_each_rejection_names_its_cause(self):
+        seen = screen(OURS)
+        text = {"pid": 42, "chain": [{"role": "AXStaticText", "subrole": "", "name": "Manager"}]}
+        group = {"pid": 42, "chain": [{"role": "AXGroup", "subrole": "", "name": ""}]}
+        hits = iter([text, group, group])
+        with patch.object(probe, "helper", side_effect=lambda *args: seen if args[0] == "screen" else next(hits)):
+            self.assertEqual(probe.empty_in(Mock(pid=42), FRAME, [(80, 28)]), ([(80, 28)], []))
+        with patch.object(probe, "helper", side_effect=lambda *args: seen if args[0] == "screen" else text):
+            self.assertEqual(probe.empty_in(Mock(pid=42), FRAME, [(80, 28)]),
+                             ([], [{"at": [80, 28], "why": "Accessibility finds AXStaticText 'Manager' of process 42"}]))
+
+    def test_points_that_change_once_settle_within_the_reading_bound_and_a_changing_name_is_no_change(self):
+        seen = screen(OURS)
+        text = {"pid": 42, "chain": [{"role": "AXStaticText", "subrole": "", "name": "Manager"}]}
+        typing = {"pid": 42, "chain": [{"role": "AXStaticText", "subrole": "", "name": "Manager is typing"}]}
+        group = {"pid": 42, "chain": [{"role": "AXGroup", "subrole": "", "name": ""}]}
+        hits = iter([group, text, typing])
+        with patch.object(probe, "helper", side_effect=lambda *args: seen if args[0] == "screen" else next(hits)) as helper:
+            self.assertEqual(probe.empty_in(Mock(pid=42), FRAME, [(80, 28)]),
+                             ([], [{"at": [80, 28], "why": "Accessibility finds AXStaticText 'Manager is typing' of process 42"}]))
+        self.assertEqual([c.args[0] for c in helper.call_args_list].count("screen"), 3)
+
+    def test_points_that_never_settle_fail_with_the_last_two_readings_and_the_points_that_differ(self):
+        seen = screen(OURS)
+        text = {"pid": 42, "chain": [{"role": "AXStaticText", "subrole": "", "name": "Manager"}]}
+        group = {"pid": 42, "chain": [{"role": "AXGroup", "subrole": "", "name": ""}]}
+        hits = iter([group, text] * probe.SETTLE_READINGS)
+        with patch.object(probe, "helper", side_effect=lambda *args: seen if args[0] == "screen" else next(hits)) as helper, \
+             self.assertRaises(probe.Unsettled) as raised:
+            probe.empty_in(Mock(pid=42), FRAME, [(80, 28)])
+        self.assertEqual([c.args[0] for c in helper.call_args_list].count("screen"), probe.SETTLE_READINGS)
+        self.assertEqual(raised.exception.detail, {
+            "before": [{"at": [80, 28], "why": None}],
+            "after": [{"at": [80, 28], "why": "Accessibility finds AXStaticText 'Manager' of process 42"}],
+            "differ": [[80, 28]]})
+
+    def test_a_strip_drag_that_reports_a_shortfall_fails(self):
+        record, _ = self.strips(short=True)
+        failed = [s["step"] for s in record.steps if not s.get("pass", True)]
+        self.assertTrue(failed and all("moves the window by the drag" in step for step in failed), failed)
+
+    def strips(self, header_moves=True, button_moves=False, boxes=None, short=False):
+        record = probe.Record("dragstrips", 1, [])
+        boxes = boxes or [("button", "Search", page_box(120, 12, 28, 28)), ("heading", "Manager", page_box(300, 16, 90, 24)),
+                          ("button", "Now", page_box(700, 14, 50, 26)),
+                          ("navigation", "Agent conversations", page_box(0, 56, 248, 700))]
+        names = {}
+        for role, name, _ in boxes:
+            names.setdefault(role, []).append(name)
+        window = dict(FRAME)
+
+        def page(window_, do, role=None, name=None, **_):
+            if do == "find":
+                return {"names": names.get(role, []), "count": names.get(role, []).count(name)}
+            if do == "key":
+                return None
+            return next(box for r, n, box in boxes if (r, n) == (role, name))
+
+        def on_control(x, y):
+            return any(box["left"] <= x - window["x"] <= box["right"] and box["top"] <= y - window["y"] <= box["bottom"]
+                       for _, _, box in boxes if box["top"] < 56)
+
+        def helper(*args):
+            if args[0] == "hit":
+                return {"pid": 42, "chain": [{"role": "AXGroup", "subrole": "", "name": ""}]}
+            if args[0] == "screen":
+                return screen({**window, "pid": 42, "owner": "Guaca Probe", "layer": 0, "alpha": 1})
+            if args[0] == "place":
+                window.update(x=float(args[2]), y=float(args[3]))
+            return dict(window)
+
+        def drag(app, start, end, what):
+            control = on_control(*start)
+            moves = (button_moves and control) or (not control and (header_moves or start[0] - window["x"] < 248))
+            if moves:
+                window.update(x=window["x"] + end[0] - start[0], y=window["y"] + end[1] - start[1])
+            return {"moved": bool(moves) and not short, "short": [6, 4] if short and moves else None}
+
+        app = Mock(pid=42, client=Mock(page=Mock(side_effect=page)))
+        with patch.object(probe, "helper", side_effect=helper), patch.object(probe, "real_drag", side_effect=drag), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "cleared", side_effect=lambda app, x, y, what: (x, y)), \
+             patch.object(probe, "settle_view"):
+            probe.dragstrips_at(record, app, Mock(), "default", dict(FRAME), 56)
+        return record, window
+
+    def test_drags_from_empty_strip_points_move_and_drags_from_the_page_do_not(self):
+        record, window = self.strips()
+        self.assertTrue(record.passed, [s for s in record.steps if not s.get("pass", True)])
+        self.assertEqual(len([s for s in record.steps if "moves the window by the drag" in s["step"]]), 6)
+        self.assertEqual((window["x"], window["y"]), (100, 100))
+
+    def test_the_window_is_placed_to_keep_every_strip_point_and_drag_start_clear(self):
+        boxes = [("button", "Search", page_box(120, 12, 28, 28)), ("heading", "Manager", page_box(300, 16, 90, 24)),
+                 ("navigation", "Agent conversations", page_box(0, 56, 248, 700))]
+        names = {}
+        for role, name, _ in boxes:
+            names.setdefault(role, []).append(name)
+
+        def page(window_, do, role=None, name=None, **_):
+            if do == "find":
+                return {"names": names.get(role, []), "count": names.get(role, []).count(name)}
+            return next(box for r, n, box in boxes if (r, n) == (role, name))
+
+        app = Mock(pid=42, client=Mock(page=Mock(side_effect=page)))
+        with patch.object(probe, "held_still", side_effect=lambda what, read: read()):
+            points = probe.strip_points(app, Mock(), {**FRAME, "width": 1280}, 56)
+        labels = [label for label, _, _ in points]
+        self.assertEqual(labels[-2:], ["Search", "Manager"])
+        self.assertEqual(points[-1], ("Manager", 345.0, 28.0))
+        self.assertEqual(labels[0], "the sidebar head at 80")
+        self.assertIn("the conversation header at 1264", labels)
+        self.assertFalse([x for _, x, _ in points[:-2] if 112 <= x <= 156 or 292 <= x <= 398])
+
+    def test_a_drag_whose_start_moves_the_window_first_is_measured_from_where_the_window_went(self):
+        window = dict(FRAME)
+
+        def clear(app, x, y, what):
+            window.update(x=500, y=30)
+            return x - 100 + 500, y - 100 + 30
+
+        def drag(app, start, end, what):
+            window.update(x=window["x"] + end[0] - start[0], y=window["y"] + end[1] - start[1])
+            return {"moved": True, "short": None}
+
+        def helper(*args):
+            if args[0] == "place":
+                window.update(x=float(args[2]), y=float(args[3]))
+            return dict(window)
+
+        with patch.object(probe, "helper", side_effect=helper), patch.object(probe, "cleared", side_effect=clear), \
+             patch.object(probe, "real_drag", side_effect=drag) as real, \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()):
+            dragged = probe.drag_from(Mock(pid=42), (120, 28), "dragging the sidebar head")
+        self.assertEqual(real.call_args.args[1:3], ((620, 58), (680, 98)))
+        self.assertTrue(probe.followed(dragged["before"], dragged["after"]))
+        self.assertEqual((window["x"], window["y"]), (500, 30))
+
+    def test_a_strip_that_does_not_drag_fails(self):
+        record, _ = self.strips(header_moves=False)
+        failed = [s["step"] for s in record.steps if not s.get("pass", True)]
+        self.assertTrue(failed and all("conversation header moves the window" in step for step in failed), failed)
+
+    def test_a_seeded_band_without_a_button_or_the_agent_name_to_drag_from_fails(self):
+        nav = ("navigation", "Agent conversations", page_box(0, 56, 248, 700))
+        record, _ = self.strips(boxes=[("heading", "Manager", page_box(300, 16, 90, 24)), nav])
+        failed = [s["step"] for s in record.steps if not s.get("pass", True)]
+        self.assertEqual(failed, ["default: the band has a button to start a drag on"])
+        record, _ = self.strips(boxes=[("button", "Now", page_box(700, 14, 50, 26)), nav])
+        failed = [s["step"] for s in record.steps if not s.get("pass", True)]
+        self.assertEqual(failed, ["default: Manager's name is in the band to start a drag on"])
+
+    def test_a_drag_from_a_button_that_moves_the_window_fails(self):
+        record, window = self.strips(button_moves=True)
+        failed = [s["step"] for s in record.steps if not s.get("pass", True)]
+        self.assertEqual(failed, ["default: a real drag that starts on the Now button leaves the window where it was, "
+                                  "its whole path delivered",
+                                  "default: a real drag that starts on Manager's name leaves the window where it was, "
+                                  "its whole path delivered"])
+        self.assertEqual((window["x"], window["y"]), (100, 100))
+
+
+class DoubleClickTests(unittest.TestCase):
+    def test_each_known_setting_names_what_to_expect_and_others_are_not_guessed(self):
+        self.assertEqual(probe.double_click_expectation(None, None), "zoom")
+        self.assertEqual(probe.double_click_expectation("Maximize", None), "zoom")
+        self.assertEqual(probe.double_click_expectation("Minimize", None), "minimize")
+        self.assertEqual(probe.double_click_expectation("None", "1"), "none")
+        self.assertEqual(probe.double_click_expectation("Maximize", "1"), "zoom")
+        self.assertIsNone(probe.double_click_expectation("Fill", None))
+        self.assertIsNone(probe.double_click_expectation("Fill", "0"))
+
+    def test_the_older_key_decides_only_while_the_newer_one_is_unset(self):
+        for legacy, expected in (("0", "zoom"), ("false", "zoom"), ("NO", "zoom"), ("1", "minimize"),
+                                 ("true", "minimize"), ("YES", "minimize"), ("2", None), ("sometimes", None)):
+            with self.subTest(legacy=legacy):
+                self.assertEqual(probe.double_click_expectation(None, legacy), expected)
+
+    def test_an_unknown_setting_is_reported_and_nothing_is_launched(self):
+        record = probe.Record("doubleclick", 1, [])
+        answers = {"AppleActionOnDoubleClick": subprocess.CompletedProcess([], 0, "Fill\n", ""),
+                   "AppleMiniaturizeOnDoubleClick": subprocess.CompletedProcess([], 1, "", "does not exist")}
+        with patch.object(probe, "run", side_effect=lambda args: answers[args[-1]]) as run, \
+             patch.object(probe, "AtWindow") as at:
+            with self.assertRaises(probe.Failed):
+                probe.scenario_doubleclick(record, None)
+        at.assert_not_called()
+        self.assertTrue(all(call.args[0][:3] == ["defaults", "read", "-g"] for call in run.call_args_list))
+        self.assertEqual(record.steps[-1]["detail"], {"AppleActionOnDoubleClick": "Fill",
+                                                      "AppleMiniaturizeOnDoubleClick": None})
+
+    shift = 0
+
+    def clicked(self, expected, does, at=None):
+        record = probe.Record("doubleclick", 1, [])
+        window = dict(FRAME, **(at or {}))
+        zoomed = {"x": 0, "y": 25, "width": 1920, "height": 990}
+        clicks = []
+
+        def click(app, x, y, what, count=1):
+            clicks.append((x - window["x"], y - window["y"], count))
+            if does == "zoom":
+                window.update(FRAME if window["width"] == 1920 else zoomed)
+            elif does == "zoom once" and len(clicks) == 1:
+                window.update(zoomed)
+            elif does == "minimize":
+                window["minimized"] = True
+
+        def helper(*args):
+            if args[0] == "unminimize":
+                window["minimized"] = False
+            return dict(window)
+
+        def clear(app, x, y, what):
+            window.update(x=window["x"] + self.shift, y=window["y"])
+            return x + self.shift, y
+
+        with patch.object(probe, "helper", side_effect=helper), patch.object(probe, "real_click", side_effect=click), \
+             patch.object(probe, "cleared", side_effect=clear), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "holds_for", side_effect=lambda what, check, seconds: bool(check())), \
+             patch.object(probe, "wait_quietly", side_effect=lambda check, seconds: check() or None):
+            try:
+                probe.double_click_at(record, Mock(pid=42), (120, 28), expected)
+            except probe.Failed:
+                pass
+        return record, window, clicks
+
+    def test_zoom_is_seen_and_a_second_double_click_at_the_same_point_puts_it_back(self):
+        record, window, clicks = self.clicked("zoom", "zoom")
+        self.assertTrue(record.passed, record.steps)
+        self.assertEqual(clicks, [(120, 28, 2), (120, 28, 2)])
+        self.assertFalse(probe.moved(FRAME, window))
+
+    def test_a_zoom_that_does_not_come_back_or_never_happens_fails(self):
+        self.assertFalse(self.clicked("zoom", "zoom once")[0].passed)
+        record, _, clicks = self.clicked("zoom", "nothing")
+        self.assertFalse(record.passed)
+        self.assertEqual(len(clicks), 1)
+
+    def test_minimize_is_seen_and_undone_through_accessibility(self):
+        record, window, _ = self.clicked("minimize", "minimize")
+        self.assertTrue(record.passed, record.steps)
+        self.assertFalse(window["minimized"])
+        self.assertFalse(self.clicked("minimize", "zoom")[0].passed)
+
+    def test_a_head_point_that_moves_the_window_first_is_judged_from_where_the_window_went(self):
+        self.shift = 400
+        self.assertTrue(self.clicked("none", "nothing")[0].passed)
+        record, _, clicks = self.clicked("zoom", "zoom once")
+        self.assertEqual(clicks[0], (120, 28, 2))
+
+    def test_a_double_click_waits_for_a_window_that_was_given_a_model(self):
+        answers = {"AppleActionOnDoubleClick": subprocess.CompletedProcess([], 1, "", ""),
+                   "AppleMiniaturizeOnDoubleClick": subprocess.CompletedProcess([], 0, "0\n", "")}
+        with patch.object(probe, "run", side_effect=lambda args: answers[args[-1]]), \
+             patch.object(probe, "AtWindow", side_effect=probe.Failed("stop")) as at:
+            with self.assertRaises(probe.Failed):
+                probe.scenario_doubleclick(probe.Record("doubleclick", 1, []), None)
+        self.assertTrue(at.call_args.kwargs["model"])
+
+    def test_the_point_is_taken_from_where_the_window_is_when_the_double_click_starts(self):
+        record, _, clicks = self.clicked("none", "nothing", at={"x": 500, "y": 300})
+        self.assertTrue(record.passed, record.steps)
+        self.assertEqual(clicks, [(120, 28, 2)])
+
+    def test_the_failed_run_sidebar_head_still_offers_the_gap_between_the_lights_and_its_buttons(self):
+        blocked = [(1234, 1264), (207, 239), (414.8, 524.2), (171, 203), (528.2, 576.4), (135, 167), (320, 402.8),
+                   (414.8, 576.4), (135, 239), (8, 24), (31, 47), (54, 70)]
+        self.assertEqual(probe.empty_points((0, 247), 28, blocked), [(80, 28), (104, 28)])
+
+    def test_the_sidebar_split_is_read_once_it_holds_still(self):
+        splits = iter([247, 300, 300])
+        page = Mock(side_effect=lambda window, do, **call: {"right": next(splits)})
+        with patch.object(probe, "band_boxes", return_value=([], [])), patch.object(probe, "wait_until",
+                 side_effect=lambda what, check, seconds: next(v for v in iter(check, object()) if v)):
+            spans, _, _, _ = probe.strip_spans(Mock(client=Mock(page=page)), Mock(), dict(FRAME), 56)
+        self.assertEqual(spans["sidebar head"], (0, 300))
+
+    def test_none_means_the_window_stays_as_it_was(self):
+        self.assertTrue(self.clicked("none", "nothing")[0].passed)
+        self.assertFalse(self.clicked("none", "zoom")[0].passed)
+
+
+class TaskMapTests(unittest.TestCase):
+    def test_the_last_message_counts_as_shown_only_whole_below_the_map_and_inside_the_log(self):
+        shown, log = {"top": 60, "bottom": 273}, page_box(248, 273, 1032, 395)
+        self.assertTrue(probe.whole_below({"top": 600, "bottom": 620}, shown, log))
+        self.assertFalse(probe.whole_below({"top": 260, "bottom": 280}, shown, log))
+        self.assertFalse(probe.whole_below({"top": 660, "bottom": 680}, shown, log))
+        self.assertFalse(probe.whole_below(None, shown, log))
+
+    def test_the_last_reply_is_the_instance_inside_the_log_even_with_a_snippet_in_the_sidebar(self):
+        log = page_box(248, 273, 1032, 395)
+        reply = {"x": 400, "y": 700, "width": 80, "height": 18}
+        snippet = {"x": 130, "y": 210, "width": 90, "height": 14}
+        with patch.object(probe, "window_frame", return_value=FRAME), \
+             patch.object(probe, "helper", return_value=[snippet, reply]) as helper:
+            self.assertEqual(probe.reply_box(Mock(pid=42), log), {"left": 300, "right": 380, "top": 600, "bottom": 618})
+        self.assertEqual(helper.call_args.args, ("find", "42", "AXStaticText", probe.Held.ASKED))
+        with patch.object(probe, "window_frame", return_value=FRAME), patch.object(probe, "helper", return_value=[snippet]):
+            self.assertIsNone(probe.reply_box(Mock(pid=42), log))
+
+    def test_a_reply_accessibility_does_not_expose_yet_is_scrolled_toward_until_it_shows_whole(self):
+        tabs, log = page_box(260, 23, 90, 32), page_box(248, 273, 1032, 395)
+        reads = iter([None, None, {"left": 300, "right": 380, "top": 600, "bottom": 618}])
+        with patch.object(probe, "pane_body", return_value=(tabs, log)), \
+             patch.object(probe, "reply_box", side_effect=lambda app, log: next(reads)), \
+             patch.object(probe, "window_frame", return_value=FRAME), patch.object(probe, "real_scroll") as scroll:
+            box = probe.scroll_to_reply(Mock(), {"top": 60, "bottom": 273})
+        self.assertEqual(box["top"], 600)
+        self.assertEqual([c.args[3] for c in scroll.call_args_list], [-2, -2])
+
+    def test_the_lead_reply_is_waited_for_in_the_host_transcript(self):
+        scratch = probe.Scratch()
+        self.addCleanup(scratch.close)
+        host = probe.Host(scratch)
+        host.db.parent.mkdir(parents=True)
+        with sqlite3.connect(host.db) as conn:
+            conn.execute("CREATE TABLE agents (id TEXT, name TEXT)")
+            conn.execute("CREATE TABLE messages (from_agent TEXT, to_kind TEXT, parts TEXT)")
+            conn.execute("INSERT INTO agents VALUES ('a1', 'Manager'), ('a2', 'Researcher')")
+            conn.execute("INSERT INTO messages VALUES ('a2', 'human', ?)", (json.dumps([{"text": probe.Held.ASKED}]),))
+        self.assertFalse(host.said("Manager", probe.Held.ASKED))
+        with sqlite3.connect(host.db) as conn:
+            conn.execute("INSERT INTO messages VALUES ('a1', 'agent', ?)", (json.dumps([{"text": probe.Held.ASKED}]),))
+        self.assertFalse(host.said("Manager", probe.Held.ASKED))
+        with sqlite3.connect(host.db) as conn:
+            conn.execute("INSERT INTO messages VALUES ('a1', 'human', ?)", (json.dumps([{"text": probe.Held.ASKED}]),))
+        self.assertTrue(host.said("Manager", probe.Held.ASKED))
+
+    def test_a_row_between_the_tabs_and_the_log_top_is_scrolled_into_the_log(self):
+        tabs, log = page_box(260, 12, 90, 32), page_box(248, 273, 652, 395)
+        rows = iter([page_box(300, 200, 90, 24)] * 2 + [page_box(300, 400, 90, 24)] * 2)
+        with patch.object(probe, "pane_body", return_value=(tabs, log)), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "window_frame", return_value=FRAME), patch.object(probe, "real_scroll") as scroll:
+            self.assertEqual(probe.into_view(Mock(), lambda: next(rows), "scrolling to the reply")["top"], 400)
+        self.assertEqual([c.args[3] for c in scroll.call_args_list], [2])
+
+    def widths(self, viewport, sidebar, log):
+        boxes = {"navigation": {**sidebar, "viewport": {"width": viewport, "height": 820}}, "log": log,
+                 "button": page_box(sidebar["right"] + 12, 23, 90, 32)}
+        app = Mock(client=Mock(page=Mock(side_effect=lambda window, do, role=None, name=None: boxes[role])))
+        return probe.column_widths(app)
+
+    def test_the_content_box_is_where_the_capped_log_is_centered_out_to_the_viewport_edge(self):
+        self.assertEqual(self.widths(987, page_box(0, 0, 247, 820), page_box(249.5, 273, 736, 395)),
+                         {"outer": 740, "content": 739})
+        self.assertEqual(self.widths(988, page_box(0, 0, 247, 820), page_box(250, 273, 736, 395)),
+                         {"outer": 741, "content": 740})
+        self.assertEqual(self.widths(900, page_box(0, 0, 211, 820), page_box(212, 273, 688, 395)),
+                         {"outer": 689, "content": 688})
+
+    def form(self, width, read, form):
+        record = probe.Record("taskmap", 1, [])
+        with patch.object(probe, "window_frame", return_value=FRAME), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "placed_for_pane") as place, patch.object(probe, "open_map"), \
+             patch.object(probe, "column_widths", side_effect=[{"outer": 1033, "content": 1032}, read]), \
+             patch.object(probe, "map_shape", return_value={"form": form}):
+            probe.form_at_width(record, Mock(), width, 820)
+        return record, place.call_args.args[1]
+
+    def test_the_window_is_sized_so_the_content_box_is_exactly_the_width_where_the_form_changes(self):
+        record, size = self.form(740, {"outer": 741, "content": 740}, "graph")
+        self.assertEqual(size, (988, 820))
+        self.assertTrue(record.passed, record.steps)
+        self.assertEqual(record.steps[-1]["detail"], {"outer": 741, "content": 740})
+        record, size = self.form(739, {"outer": 740, "content": 739}, "list")
+        self.assertEqual(size, (987, 820))
+        self.assertTrue(record.passed, record.steps)
+        self.assertEqual(record.steps[-1]["detail"], {"outer": 740, "content": 739})
+        self.assertFalse(self.form(740, {"outer": 740, "content": 739}, "list")[0].passed)
+        self.assertFalse(self.form(740, {"outer": 741, "content": 740}, "list")[0].passed)
+        self.assertFalse(self.form(740, {"outer": 742, "content": 741}, "graph")[0].passed)
+
+    def test_the_share_is_the_map_own_box_over_the_pane_body_from_the_tabs_to_the_viewport_bottom(self):
+        tabs, log = page_box(260, 23, 90, 32), page_box(248, 273, 1032, 395)
+        self.assertAlmostEqual(probe.map_share(tabs, {"top": 60, "bottom": 273}, log), 213 / 765)
+        self.assertLessEqual(probe.map_share(tabs, {"top": 60, "bottom": 273}, log), probe.MAP_SHARE)
+        self.assertGreater(probe.map_share(tabs, {"top": 52, "bottom": 290}, log), probe.MAP_SHARE)
+
+    def test_the_map_box_is_the_one_task_map_region_cut_at_the_viewport(self):
+        log = page_box(248, 260, 1032, 500)
+        for found, wanted in (([{"x": 348, "y": 152, "width": 900, "height": 204}], {"top": 52, "bottom": 256}),
+                              ([{"x": 348, "y": 152, "width": 900, "height": 2000}], {"top": 52, "bottom": 820}),
+                              ([], None),
+                              ([{"x": 348, "y": 152, "width": 900, "height": 204}] * 2, None)):
+            with self.subTest(found=len(found)), patch.object(probe, "window_frame", return_value=FRAME), \
+                 patch.object(probe, "helper", return_value=found) as helper:
+                self.assertEqual(probe.map_box(Mock(pid=42), log), wanted)
+            self.assertEqual(helper.call_args.args, ("find", "42", "AXGroup", "Task map"))
+
+    def test_colleagues_beside_the_lead_are_a_graph_and_below_it_a_list(self):
+        lead = page_box(300, 200, 90, 24)
+        self.assertEqual(probe.map_form(lead, [page_box(620, 180, 100, 24), page_box(620, 260, 90, 24)]), "graph")
+        self.assertEqual(probe.map_form(lead, [page_box(300, 260, 100, 24), page_box(300, 330, 90, 24)]), "list")
+        self.assertIsNone(probe.map_form(lead, [page_box(620, 180, 100, 24), page_box(300, 330, 90, 24)]))
+        self.assertIsNone(probe.map_form(lead, []))
+
+    def test_colleagues_that_do_not_share_a_left_edge_or_start_below_the_root_are_no_form(self):
+        lead = page_box(300, 200, 90, 24)
+        self.assertIsNone(probe.map_form(lead, [page_box(620, 180, 100, 24), page_box(700, 260, 90, 24)]))
+        self.assertIsNone(probe.map_form(lead, [page_box(300, 260, 100, 24), page_box(340, 330, 90, 24)]))
+        self.assertIsNone(probe.map_form(lead, [page_box(620, 240, 100, 24), page_box(620, 300, 90, 24)]))
+
+    def toggled(self, before, after, nodes, focus, keeps_focus):
+        record = probe.Record("taskmap", 1, [])
+        names = iter([before, after, after, after])
+        with patch.object(probe, "summary_name", side_effect=lambda app: next(names)), \
+             patch.object(probe, "count", side_effect=lambda app, role, name: nodes[name]), \
+             patch.object(probe, "focus_in", return_value=focus), \
+             patch.object(probe, "wait_quietly", side_effect=lambda check, _: check() or None):
+            probe.toggles(record, Mock(), "Return on the summary", lambda: None, keeps_focus)
+        return record
+
+    def test_a_fold_that_leaves_a_node_shown_or_an_unfold_that_brings_one_back_missing_fails(self):
+        hidden = {"Manager": 0, "Researcher": 0, "Critic": 0}
+        shown = {"Manager": 1, "Researcher": 1, "Critic": 1}
+        summary = {"role": "button", "name": "Hand-off complete"}
+        hide, show = "Hand-off completeHide map", "Hand-off completeShow map"
+        self.assertTrue(self.toggled(hide, show, hidden, summary, True).passed)
+        self.assertTrue(self.toggled(show, hide, shown, summary, True).passed)
+        self.assertFalse(self.toggled(hide, show, {**hidden, "Critic": 1}, summary, True).passed)
+        self.assertFalse(self.toggled(show, hide, {**shown, "Researcher": 0}, summary, True).passed)
+
+    def test_return_that_moves_focus_off_the_summary_fails_and_a_click_need_not_keep_it(self):
+        hidden = {"Manager": 0, "Researcher": 0, "Critic": 0}
+        hide, show = "Hand-off completeHide map", "Hand-off completeShow map"
+        send = {"role": "button", "name": "Send"}
+        record = self.toggled(hide, show, hidden, send, True)
+        self.assertFalse(record.passed)
+        self.assertEqual(record.steps[-1]["detail"]["focus"], send)
+        self.assertTrue(self.toggled(hide, show, hidden, send, False).passed)
+
+    def test_scrolling_heads_toward_a_row_until_it_is_inside_the_body(self):
+        self.assertEqual(probe.scroll_lines(page_box(0, 700, 10, 30), 56, 560), -2)
+        self.assertEqual(probe.scroll_lines(page_box(0, 20, 10, 30), 56, 560), 2)
+        self.assertEqual(probe.scroll_lines(page_box(0, 300, 10, 30), 56, 560), 0)
+
+    def test_the_window_is_placed_to_keep_the_tab_row_and_the_log_from_top_to_bottom_clear(self):
+        tabs, log = page_box(260, 12, 90, 32), page_box(248, 180, 652, 380)
+        self.assertEqual(probe.pane_points(tabs, log), [("the Conversation tab", 305.0, 28.0),
+                                                        ("the top of the pane body", 574.0, 52),
+                                                        ("the middle of the log", 574.0, 370.0),
+                                                        ("the bottom of the log", 574.0, 552)])
+        with patch.object(probe, "sized") as sized, patch.object(probe, "pane_body", return_value=(tabs, log)), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "placed", return_value=FRAME) as place:
+            self.assertEqual(probe.placed_for_pane(Mock(), probe.COMPACT), FRAME)
+        self.assertEqual(sized.call_args.args[1], probe.COMPACT)
+        self.assertEqual(place.call_args.args[1], probe.pane_points(tabs, log))
+
+    def test_the_settled_summary_and_every_node_shown_are_kept_clear_after_the_hand_off_settles(self):
+        boxes = {"Hand-off completelease2 of 2 answeredHide map": page_box(260, 400, 600, 40),
+                 "Manager": page_box(300, 460, 90, 24), "Researcher": page_box(620, 460, 100, 24)}
+        app = Mock(client=Mock(page=Mock(side_effect=lambda window, do, role=None, name=None: (
+            {"names": list(boxes), "count": int(name in boxes)} if do == "find" else boxes[name]))))
+        self.assertEqual(probe.settled_points(app), [("the hand-off summary", 560.0, 420.0),
+                                                     ("Manager's node", 345.0, 472.0),
+                                                     ("Researcher's node", 670.0, 472.0)])
+
+    def test_the_summary_flips_between_show_and_hide(self):
+        self.assertEqual(probe.flipped("Hand-off completelease2 of 2 answeredHide map"), "Show map")
+        self.assertEqual(probe.flipped("Hand-off completelease2 of 2 answeredShow map"), "Hide map")
+
+    def test_the_lead_hands_off_to_both_colleagues_whose_replies_wait_for_release(self):
+        scratch = probe.Scratch()
+        self.addCleanup(scratch.close)
+        held = probe.Held(scratch)
+        lead = [{"role": "system", "content": "You are Manager."}, {"role": "user", "content": "PROBE-MAP: go"}]
+        call = held.answer(lead)[0]["choices"][0]["delta"]["tool_calls"][0]["function"]
+        self.assertEqual((call["name"], json.loads(call["arguments"])["to"]), ("send_message", ["Researcher", "Critic"]))
+        self.assertEqual(held.answer(lead + [{"role": "tool", "content": "sent"}])[0]["choices"][0]["delta"]["content"],
+                         "Asked them.")
+        reply = []
+        colleague = threading.Thread(target=lambda: reply.append(held.answer(
+            [{"role": "system", "content": "You are Researcher."}, {"role": "user", "content": "terms"}])))
+        colleague.start()
+        colleague.join(0.2)
+        self.assertEqual(reply, [])
+        held.release.set()
+        colleague.join(2)
+        self.assertEqual(reply[0][0]["choices"][0]["delta"]["content"], probe.Held.DONE)
+
+    def test_tab_stops_once_focus_is_where_it_was_wanted_and_gives_up_after_its_bound(self):
+        order = iter([{"name": "Send"}, {"name": "Hand-off"}])
+        with patch.object(probe, "focus_in", side_effect=lambda app: next(order)), \
+             patch.object(probe, "real_key") as key, patch.object(probe, "wait_quietly"):
+            self.assertEqual(probe.tab_to(Mock(), lambda f: f["name"] == "Hand-off"), {"name": "Hand-off"})
+        self.assertEqual(key.call_count, 1)
+        with patch.object(probe, "focus_in", return_value={"name": "Send"}), \
+             patch.object(probe, "real_key") as key, patch.object(probe, "wait_quietly"):
+            self.assertIsNone(probe.tab_to(Mock(), lambda f: False, most=5))
+        self.assertEqual(key.call_count, 5)
+
+    def test_a_row_below_the_body_is_scrolled_to_and_a_hidden_one_is_not_reachable(self):
+        tabs, log = page_box(260, 12, 90, 32), page_box(248, 180, 652, 380)
+        rows = [page_box(300, 700, 90, 24)] * 2 + [page_box(300, 400, 90, 24)] * 2
+        reads = iter(rows)
+        with patch.object(probe, "pane_body", return_value=(tabs, log)), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "window_frame", return_value=FRAME), patch.object(probe, "real_scroll") as scroll:
+            self.assertEqual(probe.into_view(Mock(), lambda: next(reads), "scrolling to Critic"), rows[-1])
+            self.assertEqual([c.args[1:4] for c in scroll.call_args_list], [(674.0, 470.0, -2)])
+            scroll.reset_mock()
+            self.assertIsNone(probe.into_view(Mock(), lambda: None, "scrolling to Critic"))
+            scroll.assert_not_called()
 
 
 class TrayTests(unittest.TestCase):

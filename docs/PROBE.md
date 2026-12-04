@@ -160,9 +160,14 @@ Only these phases are accepted:
 
 State retains only boolean visibility, focus, and minimization fields for the
 fixed `main` and `menubar` windows, and the menu bar's boolean `attached`,
-`panel`, and `panelVisible` fields. Evidence never copies app or Host logs,
+`panel`, and `panelVisible` fields. Evidence never copies app logs,
 configuration, databases, session files, credentials, messages, titles,
-exception text, or arbitrary payloads.
+exception text, or arbitrary payloads. The one log it keeps is the scratch
+Host's, and only when a Host exited on its own during the attempt:
+`hostExited` holds the exit statuses and the last 60 lines of the last 8 KiB
+of `host.log`, with every Host token the run made and any `#token=` value
+redacted, so a Host that will not start, or that stops partway through a
+scenario, names its cause.
 
 `python3 scripts/probe.test.py` checks retention, sanitization, and teardown
 without launching the app or using the screen. `./scripts/ci.sh scripts`
@@ -327,6 +332,10 @@ keeps a walk of the tree to a fraction of a second.
 | `scrollbars` | Screen: the app launched twice, with `-AppleShowScrollBars Always` and then `WhenScrolling` for that process alone, never the global preference. The Settings section list, the General section, the Your name field and the Provider pane are as wide and at the same place in both, and New agent is centered on the window and as wide; the section list's gutter proves each mode took. In both, the menu bar panel opened by a real click draws no focus ring, and a real Tab draws a whole one on an agent row. Two layout changes passed Linux and moved on the Mac, where classic scroll bars take room. |
 | `nokey` | Screen: with no API key and a seeded group, the window sized to 900 by 700 through Accessibility, Settings opened in light and then dark, with classic and then overlay scroll bars. Each time the section list ends inside the window, all thirteen sections lie inside it, and the "Add an API key" banner starts right of the list, in the content column. Above the page, that banner once pushed About out of view at this size. |
 | `trayquestion` | Screen: the menu bar icon read through Accessibility (its tooltip and count) and captured from its own frame. With nothing waiting it has no amber; with the stand-in model's question waiting it is amber, a dark outline meets the amber on at least four in five of its sides, a dark eye sits inside it, the tooltip says Researcher is waiting on you and the count reads 1; while the answer is held behind Undo, with the question still on the host, the amber and the tooltip clear; Undo brings both back. On a dark menu bar the bar itself passes for the outline, so the outline is only proven on a light one. |
+| `lights` | Screen: three windows in turn, each from its own copy of the app: at 1280 by 820 and 900 by 600 with the seeded group and the loopback stand-in model, so no API key banner takes the head (the compact roster below 961 points), and on the first run, which has no key and gets a Host of its own, with its own data directory, once the seeded one has stopped. Every button, tab, field and heading the page shows in the top band (the window head, or the first run's top bar) is measured by its box, and so is every text, button, field, link and image Accessibility finds there, which takes in plain text such as the line under the agent's name and controls that share a name. No close, minimize or zoom light overlaps any of them. The controls there are the page's named ones and every button, field, link, checkbox or pop-up Accessibility finds that lies on none of them, so a control with no name or a shared name is kept by its frame. The window is placed so that the center of each is clear, and each takes a real click at its center: Accessibility's element at that point, asked again for up to a second while it finds nothing or something else, is the control (by name, or by frame for one without a name of its own), not a light; the page, steady before the click, shows the click took through the state a band control can change (the selected agent, focus, the clicked control's own text, or the dialogs, menus, lists, logs, landmarks and search fields shown), never through text elsewhere on the page; and the window keeps its frame. A real Escape, posted only while the main window holds the keyboard, and a page reset follow each click. Measured again at the end, every control in the band must be one that took a click. |
+| `dragstrips` | Screen: the same three windows, each placed with room for the drag so that every candidate point in the strips, the band's buttons and the agent's name are clear. The strips are the sidebar head and the conversation header row (split at the right edge of the agent list), or the first run's top row. A point is empty when it lies clear of the columns of every control, heading and short landmark the page shows in the band and of the lights, the window server's top window there is the test build's main window, and Accessibility finds no control, text or image of the test build there; those answers are read until two readings in a row agree on each point's verdict and on what is in the way, for at most 8 readings, leaving out the Accessibility element's name, whose text can change while the element stays. If no two readings agree, the step fails with the last two readings and the points whose verdicts differed. A strip with no empty point names why each candidate was turned down. From up to three empty points in each strip, a real drag of 60 by 40 points moves the window by that much across and down without resizing it, and the helper reports no shortfall. A real drag that starts on the first button in the band, and one on the agent's name, leaves the window where it was, and the helper reports that the window never moved while it posted the whole path; in the seeded windows the step fails if either is missing. The window's frame is put back after every drag. |
+| `doubleclick` | Screen: the probe reads `AppleActionOnDoubleClick` and the older `AppleMiniaturizeOnDoubleClick` with `defaults read -g` and never writes either. The newer key decides when it is set: `Maximize` means zoom, `Minimize` minimize and `None` nothing. Unset, the older key decides: 1, true or yes means minimize, and 0, false, no or unset means zoom. With the seeded group, the loopback stand-in model and the window at 1280 by 820, placed so that the empty points of the sidebar head are clear, a real double-click on one, found as `dragstrips` finds one once the top band and the sidebar's width hold still and taken from where the window is when the double-click starts, must then zoom the window (a second double-click at the same point of the zoomed window puts it back), minimize it (Accessibility brings it back), or leave it as it was for a second and a half. Any other value fails the run before launch, naming the value instead of guessing what it does. |
+| `taskmap` | Screen: a stand-in model makes Manager hand a brief to Researcher and Critic with `send_message` and holds their replies. At each size the window is placed so that the tab row and the log, at its top, middle and bottom, are clear, and once the hand-off settles it is placed again so the summary and each node shown are clear too. At 1280 by 820 the map in flight, open, is pinned above the log, ends at or above the log's top, and takes at most 30% of the pane body. The map is the box Accessibility gives its Task map region, from the top of its summary to the bottom of its return line, cut at the viewport. The pane body is the box the map's 30cqb cap is measured against: from the bottom of the tab row to the bottom of the viewport, where the pane body ends in this window, composer included. With the map still pinned and the lead's reply in the Host's transcript, real scrolling of the log shows that reply, its last message, whole below the map and inside the log. The reply is the copy of its text that Accessibility finds within the log's columns, so a snippet elsewhere does not count, and the scrolling goes on toward the bottom while Accessibility does not expose it yet. Released, the settled map folds and unfolds by a real click on its summary, scrolled into view first, and by a real Return with focus kept on the summary. Each fold hides every node and each unfold shows them again. Open, Researcher and Critic share a left edge right of Manager's node and the first starts above its bottom, so they sit beside the root column, which is the graph, and the column's content box is at least 740 points, where the container query on the pane body switches forms. The content box is what that query measures. The agent list ends one point short of it, inside its own right border, so its left edge is found from the log, which is centered in it and capped at 736 points, and its right edge is the viewport's. Each step records both the content width and the outer width from the agent list's right edge. Tab from the summary reaches Manager, Researcher and Critic by name, real scrolling brings each of their nodes into view, and Return on Researcher opens Researcher's conversation. The window is then sized so the content box is exactly 740 points, where the map must be the graph, and 739, where it must be the list. At 900 by 600 the content box is under 740 points, the colleagues share a left edge and sit below Manager, which is the stacked list, real scrolling of the log brings Manager's and each colleague's row into the pane body, and Tab from the summary reaches all three by name. |
 
 The screen scenarios press system UI found by accessibility role and name, only
 inside the group whose text names the test build, and only while nobody has
@@ -334,7 +343,62 @@ touched the keyboard or pointer for five seconds; otherwise the run is
 reported as not run rather than forced. A notification banner is pressed only
 once its frame lies wholly on the main display and is unchanged since the
 previous read, so a banner still sliding in is never pressed, and a press that
-fails is not repeated. These scenarios need Accessibility (and, for
+fails is not repeated.
+
+A real click, drag, scroll or key press, Escape included, is posted only once
+the probe has checked where it lands. The window server's top window at the
+point has to be the test build's main window, not just any window of its own
+such as a tooltip or a menu. Only fully transparent windows and the
+full-display windows of the Dock, the Window Server and the lock screen are
+looked through; any other window over the point, full-display or not, is in the
+way. The test build has to be in front, and the window the input is for (the
+main window, or the panel for a key meant for it) has to hold the keyboard.
+Otherwise the step fails without posting anything and names what is in the
+way: another app's window and its layer, the app in front, or the window
+without the keyboard. The menu bar, status items included, is drawn in Window
+Server windows at layers 24 and 25, so a click on the menu bar icon is checked
+against what will receive it instead. Only a window above the menu bar's layer
+(25) can cover a status item, so at the icon's center no such window of
+another app may be over the point; alerts, normal windows and the desktop sit
+below the menu bar and are ignored. The element Accessibility finds there has
+to be the test build's own menu bar item, in the frame the icon reports. There is no front check, since the app in front
+is the one the panel should hand the keyboard back to. Just before the button goes down,
+the helper asks Accessibility again which process owns the element under the
+point and refuses if it is not the test build. It then waits for each move,
+press and release to show in the system's pointer and button state rather
+than sleeping a fixed time, and it puts the pointer back where it was. If a
+step is refused or times out after the button went down, the helper releases
+the button and puts the pointer back before it refuses, so a failure never
+leaves the button held. A scroll sets each wheel event's location to the
+target and, where Accessibility exposes the scroll bar under the point, waits
+for its value to change before the pointer goes back. The window
+server moves a dragged window by the motion it receives, so a drag goes in
+steps of at most 3 points, each carrying its own motion delta, and after each
+step the helper reads the window's position, up to 40 times 5 ms apart, until
+the window is within a point of where that much motion puts it, before it
+posts the next. If the window has not moved at all after the first step, the
+drag finishes its path without waiting and reports that the window did not
+move. If a later step never lands, the drag stops there and reports how far
+short it stayed. Before a scenario clicks or
+drags in the window, it moves the window through Accessibility so that the
+points it will act on are clear, rather than the whole window, since an alert
+that will not go away can sit where no window of that size avoids it. Only
+other apps' windows in front of the test build's window and inside the menu
+bar and the Dock count; the menu bar's own strips do not. Places are tried
+fewest covered targets first, then least covered window, then nearest: the
+corners, edges and middle of the screen and the places beside each window in
+the way, keeping room for a drag. For a scenario that drags, the window
+before and after the drag stays 100 points from every edge of that frame, or
+as far as the screen leaves room for, since macOS holds a window being dragged
+at a screen edge. At each place the targets, measured from the
+page, are checked against the window server's top window, and the next place
+is tried if one is covered or if macOS keeps the window somewhere else. If none of the first twelve clears them all, the
+scenario fails naming the window and the target it covers. A target the guard
+later finds covered, such as one that only appears after the page settles, is
+added to the scenario's targets and the window is placed again the same way
+before the step goes on; the step fails only if no place clears it. Because
+the guard looks through the lock screen's shield, it also asks whether the
+session is locked and fails the step if it is. These scenarios need Accessibility (and, for
 `capture`, Screen Recording) for the app that runs the command, and fail with
 that reason until it has them. macOS grants both to the responsible process:
 the terminal a person runs the command in, or the agent or service that
