@@ -47,18 +47,19 @@ ARG GUACA_VERSION
 LABEL org.opencontainers.image.version=$GUACA_VERSION \
       org.opencontainers.image.revision=$GUACA_COMMIT \
       bot.guaca.release=$GUACA_RELEASE
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl python3 \
+RUN apt-get -o Acquire::ForceIPv4=true update \
+ && apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends ca-certificates curl python3 \
  && rm -rf /var/lib/apt/lists/* \
  && groupmod --new-name guaca node \
  && usermod --login guaca --home /var/lib/guaca node \
  && mkdir -p /var/lib/guaca \
  && chown guaca:guaca /var/lib/guaca
 ARG CLAUDE_CODE_VERSION=2.1.260
-RUN curl -fsSL https://claude.ai/install.sh -o /tmp/install-claude.sh \
+RUN printf 'ipv4\nretry = 4\nretry-all-errors\nretry-delay = 2\n' > /root/.curlrc \
+ && curl -fsSL https://claude.ai/install.sh -o /tmp/install-claude.sh \
  && bash /tmp/install-claude.sh "${CLAUDE_CODE_VERSION}" \
  && install -m 755 /root/.local/bin/claude /usr/local/bin/claude \
- && rm -rf /root/.local /tmp/install-claude.sh
+ && rm -rf /root/.local /root/.curlrc /tmp/install-claude.sh
 ENV DISABLE_AUTOUPDATER=1
 COPY --from=daemon /app/src-tauri/target/release/guacad /usr/local/bin/guacad
 COPY --from=daemon /app/src-tauri/target/release/guaca-updater /usr/local/bin/guaca-updater

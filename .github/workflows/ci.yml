@@ -24,39 +24,61 @@ env:
 jobs:
   grants:
     name: grants (comments, suppressions, prose files)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ring0, small]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-          cache: pnpm
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
       - run: pnpm install --frozen-lockfile
+      - name: Install rustup
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: |
+          rustup toolchain install
+          rustup default "$(rustup show active-toolchain | awk '{print $1}')"
       - env:
           GRANTS_APPROVALS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
         run: ./scripts/ci.sh grants
 
   web:
     name: web, scripts, assets, connector
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ring0, default]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-          cache: pnpm
-          cache-dependency-path: |
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
+          cache_dependency_path: |
             pnpm-lock.yaml
             connectors/google/pnpm-lock.yaml
+      - name: Install pipx for the wordmark check
+        run: |
+          if ! command -v uv >/dev/null && ! command -v pipx >/dev/null; then
+            sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+            printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+            printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends pipx
+          fi
       - id: install
         run: pnpm install --frozen-lockfile
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -70,7 +92,7 @@ jobs:
 
   desktop:
     name: rust desktop
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ring0, default]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,15 +100,28 @@ jobs:
           persist-credentials: false
       - name: Install the Tauri headers
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
-      - run: rustup toolchain install
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+          sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+          printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+          printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
+            build-essential libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+      - name: Install rustup
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: |
+          rustup toolchain install
+          rustup default "$(rustup show active-toolchain | awk '{print $1}')"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-          cache: pnpm
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
       - run: pnpm install --frozen-lockfile
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -95,13 +130,28 @@ jobs:
 
   daemon:
     name: rust daemon (no Tauri, no frontend)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ring0, default]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install
+      - name: Install the C toolchain
+        run: |
+          sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+          printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+          printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends build-essential libssl-dev pkg-config
+      - name: Install rustup
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: |
+          rustup toolchain install
+          rustup default "$(rustup show active-toolchain | awk '{print $1}')"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
@@ -109,7 +159,7 @@ jobs:
 
   formal:
     name: formal (TLA+ model check)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ring0, default]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,11 +169,20 @@ jobs:
         with:
           path: ~/.cache/guaca
           key: tla2tools-${{ hashFiles('scripts/formal.sh') }}
+      - name: Install Java
+        run: |
+          if ! command -v java >/dev/null; then
+            sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+            printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+            printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends default-jre-headless
+          fi
       - run: ./scripts/ci.sh formal
 
   image:
     name: images (Dockerfile.ci and the daemon image)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ring0, default]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,24 +195,54 @@ jobs:
 
   e2e:
     name: end-to-end scenarios (guacad, headless Chromium, stand-in model)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ring0, default]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Install the C toolchain
+        run: |
+          sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+          printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+          printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends build-essential libssl-dev pkg-config
+      - name: Install rustup
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install Chrome
+        run: |
+          if ! command -v google-chrome-stable >/dev/null; then
+            curl -fsSL -o "$RUNNER_TEMP/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+            sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+            printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+            printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y "$RUNNER_TEMP/chrome.deb"
+          fi
+      - run: |
+          rustup toolchain install
+          rustup default "$(rustup show active-toolchain | awk '{print $1}')"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-          cache: pnpm
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
       - run: pnpm install --frozen-lockfile
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
       - name: Let Chromium sandbox itself under Ubuntu's AppArmor user namespace rule
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - run: ./scripts/ci.sh e2e
       - name: Keep the scenario evidence of a failed run
         if: ${{ failure() }}
@@ -165,14 +254,27 @@ jobs:
 
   space:
     name: space (the daemon image run as a Fly space, in Docker)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ring0, default]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install Chrome
+        run: |
+          if ! command -v google-chrome-stable >/dev/null; then
+            curl -fsSL -o "$RUNNER_TEMP/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+            sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+            printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+            printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y "$RUNNER_TEMP/chrome.deb"
+          fi
       - name: Let Chromium sandbox itself under Ubuntu's AppArmor user namespace rule
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - run: ./scripts/ci.sh space
       - name: Keep the space proof's evidence of a failed run
         if: ${{ failure() }}
@@ -185,7 +287,7 @@ jobs:
   gate:
     if: always()
     needs: [grants, web, desktop, daemon, formal, image, e2e, space]
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ring0, small]
     timeout-minutes: 5
     steps:
       - name: Every job passed

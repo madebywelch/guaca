@@ -19,7 +19,7 @@ defaults:
 jobs:
   judge:
     name: judge (main's grants lint on the pull request)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ring0, small]
     timeout-minutes: 10
     steps:
       - name: Check out main, whose scripts are the only code this job runs
@@ -34,13 +34,13 @@ jobs:
           path: head
           persist-credentials: false
           fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          package_json_file: main/package.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: main/package.json
       - working-directory: main
         run: pnpm install --frozen-lockfile
       - working-directory: main
