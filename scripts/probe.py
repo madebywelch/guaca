@@ -59,6 +59,7 @@ LSREGISTER = (
 IDENTIFIER = "com.madebywelch.guac.probe"
 APP_NAME = "Guaca Probe"
 AGENTS = ["Manager", "Researcher", "Critic", "Scribe"]
+ONBOARDING = ("What would you like help with?", "Connect your AI", "Ready when you are.")
 GROUP = "00000000-0000-4000-8000-000000000001"
 
 DIALOG = ROOT / "src/components/SettingsPage.tsx"
@@ -87,6 +88,8 @@ NATIVE_BYTES = 1024 * 1024
 NATIVE_ROWS = 4096
 PAGE_ROWS = 256
 EVIDENCE_SNAPSHOTS = 16
+HOST_LOG_BYTES = 8 * 1024
+HOST_LOG_LINES = 60
 NATIVE_PHASES = frozenset({
     "trace.opened", "notification.response",
     "notification.default", "notification.clicked", "window.open", "window.reveal",
@@ -439,6 +442,7 @@ class Scratch:
         self.snapshots: list[dict] = []
         self.launches: list[bool | None] = []
         self.presses: list[dict] = []
+        self.exits: list[int] = []
 
     def trace_path(self, launch: int) -> Path:
         return self.channel / ("native.jsonl" if launch == 1 else f"native-{launch}.jsonl")
@@ -471,7 +475,16 @@ class Scratch:
         self.presses.append(entry)
         return entry
 
-    def retain_failure(self) -> Path | None:
+    def host_exits(self, secrets_: list[str]) -> dict:
+        try:
+            with (self.root / "host.log").open("rb") as source:
+                source.seek(max(0, source.seek(0, os.SEEK_END) - HOST_LOG_BYTES))
+                tail = source.read().decode(errors="replace")
+        except OSError:
+            tail = ""
+        return {"statuses": self.exits, "log": redact(tail, secrets_).splitlines()[-HOST_LOG_LINES:]}
+
+    def retain_failure(self, secrets_: list[str] = ()) -> Path | None:
         directory = FAILURES / uuid.uuid4().hex
         try:
             traces = self.traces()
@@ -500,11 +513,12 @@ class Scratch:
             FAILURES.mkdir(parents=True, exist_ok=True, mode=0o700)
             FAILURES.chmod(0o700)
             directory.mkdir(mode=0o700)
+            evidence = {"native": native, "traces": health, "presses": presses, "snapshots": self.snapshots}
+            if self.exits:
+                evidence["hostExited"] = self.host_exits(list(secrets_))
             fd = os.open(directory / "evidence.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w") as target:
-                target.write(json.dumps({"native": native, "traces": health, "presses": presses,
-                                         "snapshots": self.snapshots},
-                                        indent=2, allow_nan=False) + "\n")
+                target.write(json.dumps(evidence, indent=2, allow_nan=False) + "\n")
             return directory
         except Exception:
             return None
@@ -581,23 +595,31 @@ class StandIn:
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage}]
 
 
+def own_root(scratch: Scratch) -> Path:
+    root = scratch.root / f"host-{uuid.uuid4().hex[:8]}"
+    root.mkdir(mode=0o700)
+    return root
+
+
 class Host:
 
-    def __init__(self, scratch: Scratch, minute_ms: int | None = None) -> None:
+    def __init__(self, scratch: Scratch, minute_ms: int | None = None, root: Path | None = None) -> None:
         self.scratch = scratch
         self.minute_ms = minute_ms
+        self.root = root or scratch.host
         self.port = free_port()
         self.origin = f"http://127.0.0.1:{self.port}"
         self.token = secrets.token_hex(32)
-        self.db = scratch.host / "data/guac.db"
+        self.db = self.root / "data/guac.db"
         self.proc: subprocess.Popen | None = None
+        self.noted: subprocess.Popen | None = None
         self.waiting: list[str] = []
 
     def start(self) -> None:
         env = {
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": str(self.scratch.home),
-            "GUACA_ROOT": str(self.scratch.host),
+            "GUACA_ROOT": str(self.root),
             "GUACA_BIND": f"127.0.0.1:{self.port}",
             "GUACA_TOKEN": self.token,
             "GUAC_LOG": "guac=info,warn",
@@ -611,21 +633,32 @@ class Host:
         self.scratch.track(self.stop)
         wait_until("the scratch Host answers", self._healthy, 60)
 
+    def _exited(self) -> bool:
+        assert self.proc
+        if self.proc.poll() is None:
+            return False
+        if self.proc is not self.noted:
+            self.noted = self.proc
+            self.scratch.exits.append(self.proc.returncode)
+        return True
+
     def _healthy(self) -> bool:
         assert self.proc
-        if self.proc.poll() is not None:
+        if self._exited():
             raise Failed(f"the scratch Host exited with status {self.proc.returncode}")
         with urllib.request.urlopen(f"{self.origin}/health", timeout=1) as answer:
             return answer.status == 200
 
     def stop(self) -> None:
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
+        if not self.proc or self._exited():
+            return
+        self.noted = self.proc
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
 
     def seed(self, delivery: dict | None = None, count: int = 1) -> str | None:
         self.start()
@@ -819,17 +852,22 @@ class App:
 
 
 
-def connect(app: App, host: Host) -> None:
+def connect(app: App, host: Host, agents: list[str] = AGENTS) -> None:
     assert app.client
     client = app.client
     wait_until("the window's page answers", lambda: client.page("main", do="ready")["loaded"] == "complete", 30)
     before = client.page("main", do="ready")["since"]
     client.page("main", do="attach", origin=host.origin, token=host.token)
+
+    def drawn() -> bool:
+        if agents:
+            return client.page("main", do="find", role="button", name="App settings")["count"] == 1
+        return any(client.page("main", do="find", role="heading", name=heading)["count"] == 1 for heading in ONBOARDING)
+
     wait_until(
-        "the window reloads and shows the seeded workspace",
+        "the window reloads and shows the seeded workspace" if agents else "the window reloads and shows the first run",
         lambda: (ready := client.page("main", do="ready"))["since"] != before and ready["loaded"] == "complete"
-        and sorted(client.page("main", do="view")["agents"]) == sorted(AGENTS)
-        and client.page("main", do="find", role="button", name="App settings")["count"] == 1,
+        and sorted(client.page("main", do="view")["agents"]) == sorted(agents) and drawn(),
         60,
         every=0.25,
     )
@@ -1844,8 +1882,10 @@ SETTINGS_SECTIONS = ("General", "Host", "Provider", "Limits", "Permissions", "Ma
 class AtWindow:
 
     def __init__(self, record: Record, scratch: Scratch, what: str, scroll_bars: str = "",
-                 model: bool = False, host: Host | None = None) -> None:
+                 model: bool = False, host: Host | None = None, seeded: bool = True, folder: str = "") -> None:
         self.record = record
+        self.folder = folder or scroll_bars
+        self.seeded = seeded
         self.scratch = scratch
         self.what = what
         self.scroll_bars = scroll_bars
@@ -1867,18 +1907,21 @@ class AtWindow:
 
     def _open(self) -> None:
         if not self.shared:
-            self.host = Host(self.scratch)
+            self.host = Host(self.scratch) if self.seeded else Host(self.scratch, root=own_root(self.scratch))
             self.record.secrets.append(self.host.token)
-            self.host.seed()
+            if self.seeded:
+                self.host.seed()
+            else:
+                self.host.start()
         assert self.host
         if self.model:
             self.stand_in = StandIn(self.scratch)
             self.host.use(self.stand_in)
-        self.app = App(self.scratch, folder=self.scroll_bars)
+        self.app = App(self.scratch, folder=self.folder)
         screen_step(self.what)
         self.before = front()
         self.app.launch(background=False, hidden=False, scroll_bars=SCROLL_BARS.get(self.scroll_bars))
-        connect(self.app, self.host)
+        connect(self.app, self.host, AGENTS if self.seeded else [])
         app = self.app
         wait_until("the test build is in front", lambda: front().get("pid") == app.pid, 10)
         self.window = wait_until("the window is on screen", lambda: next(
@@ -2553,6 +2596,244 @@ def scenario_nokey(record: Record, scratch: Scratch) -> None:
                  "content column", not faults, faults or None)
 
 
+STYLES = ROOT / "src/styles.css"
+
+
+def css_length(name: str, source: str | None = None) -> float:
+    found = re.search(rf"^\s*--{re.escape(name)}:\s*([\d.]+)(rem|px);$", STYLES.read_text() if source is None else source,
+                      re.M)
+    if found is None:
+        raise SystemExit(f"{STYLES.relative_to(ROOT)} has no --{name} in rem or px, which the probe measures the window's "
+                         "top band by")
+    return float(found.group(1)) * (16 if found.group(2) == "rem" else 1)
+
+
+DEFAULT = (1280, 820)
+COMPACT = (900, 600)
+HEAD = css_length("frame-head-h")
+TOPBAR = css_length("topbar-h")
+LIGHTS = ("AXCloseButton", "AXMinimizeButton", "AXZoomButton")
+BAND_ROLES = ("button", "heading", "textbox", "tab", "link", "combobox", "searchbox")
+CONTROLS = tuple(role for role in BAND_ROLES if role != "heading")
+CHROME = (("default", DEFAULT, True), ("compact", COMPACT, True), ("first run", DEFAULT, False))
+LEAD = "Manager"
+
+
+def screen_rect(frame: dict, box: dict) -> dict:
+    return {"x": frame["x"] + box["left"], "y": frame["y"] + box["top"],
+            "width": box["right"] - box["left"], "height": box["bottom"] - box["top"]}
+
+
+def center(rect: dict) -> tuple[float, float]:
+    return rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
+
+
+def moved(before: dict, after: dict) -> bool:
+    return (any(abs(before[key] - after[key]) > 1 for key in ("x", "y", "width", "height"))
+            or bool(before.get("minimized")) != bool(after.get("minimized")))
+
+
+def light_overlaps(lights: list[dict], rects: list[dict]) -> list[dict]:
+    return [{"light": light["kind"], "role": rect["role"], "name": rect["name"]}
+            for light in lights for rect in rects if overlaps(light, rect)]
+
+
+def hit_is(chain: list[dict], name: str) -> bool:
+    wanted = " ".join(name.split())
+    return any(wanted in " ".join(str(link.get("name", "")).split()) for link in chain[:3])
+
+
+def on_light(chain: list[dict]) -> bool:
+    return any(link.get("subrole") in LIGHTS for link in chain)
+
+
+def hit_until(x: float, y: float, wanted: Callable[[dict], bool]) -> dict:
+    seen: list[dict] = []
+
+    def look() -> dict | None:
+        seen.append(helper("hit", f"{x:.1f}", f"{y:.1f}"))
+        return seen[-1] if wanted(seen[-1]) else None
+
+    return wait_quietly(look, 1) or seen[-1]
+
+
+def window_frame(app: App) -> dict:
+    return helper("frame", str(app.pid))
+
+
+SURFACES = ("dialog", "menu", "listbox", "log", "navigation", "main", "searchbox", "combobox")
+NATIVE_CONTROLS = frozenset({"AXButton", "AXTextField", "AXTextArea", "AXLink", "AXRadioButton", "AXComboBox",
+                             "AXPopUpButton", "AXCheckBox"})
+
+
+def page_state(app: App, control: dict) -> dict:
+    assert app.client
+    state = {"view": app.client.page("main", do="view"), "focus": focus_in(app),
+             **{role: app.client.page("main", do="find", role=role)["names"] for role in SURFACES}}
+    if control["name"] and count(app, control["role"], control["name"]) == 1:
+        state["control"] = app.client.page("main", do="text", role=control["role"], name=control["name"])
+    return state
+
+
+def page_changes(before: dict, after: dict) -> list[str]:
+    return [key for key in before if before[key] != after.get(key)]
+
+
+def band_boxes(app: App, band: float) -> tuple[list[dict], list[str]]:
+    assert app.client
+    boxes, unmeasured = [], []
+    for role in BAND_ROLES:
+        names = app.client.page("main", do="find", role=role)["names"]
+        for name in sorted({name for name in names if name}):
+            if names.count(name) != 1:
+                unmeasured.append(f"{names.count(name)} {role}s named {name!r}")
+                continue
+            box = app.client.page("main", do="box", role=role, name=name)
+            if box["top"] < band and box["bottom"] > 0 and box["right"] > box["left"]:
+                boxes.append({"role": role, "name": name, **box})
+    return boxes, unmeasured
+
+
+def open_agent(app: App, host: Host, name: str) -> None:
+    assert app.client
+    client = app.client
+    wanted = host.agent_id(name)
+    if client.page("main", do="view")["selected"] != wanted:
+        row = next(row for row in client.page("main", do="find", role="button")["names"] if row.startswith(f"{name}, "))
+        client.page("main", do="click", role="button", name=row)
+    wait_until(f"{name}'s conversation opens", lambda: client.page("main", do="view")["selected"] == wanted, 10)
+
+
+def settle_view(app: App, host: Host | None) -> None:
+    assert app.client
+    app.client.page("main", do="key", key="Escape")
+    if host is None:
+        return
+    wait_until("the conversations come back", lambda: count(app, "navigation", "Agent conversations") == 1, 10)
+    open_agent(app, host, LEAD)
+    if count(app, "button", "Conversation") == 1:
+        press_in_page(app, "button", "Conversation")
+
+
+def sized(app: App, size: tuple[int, int]) -> dict:
+    helper("size", str(app.pid), *map(str, size))
+    wait_until(f"the window takes {size[0]} by {size[1]}", lambda: (
+        (now := window_frame(app))["width"], now["height"]) == size, 10)
+    return held_still("the window holds still", lambda: window_frame(app))
+
+
+def placed(app: App, points: list[tuple[str, float, float]], reach: tuple[float, float] = (0, 0)) -> dict:
+    place_window(app, reach, points)
+    return held_still("the window holds still", lambda: window_frame(app))
+
+
+def native_band(app: App, frame: dict, band: float) -> list[dict]:
+    return [{"x": item["x"], "y": item["y"], "width": item["width"], "height": item["height"],
+             "role": item["role"], "name": item["name"][:80]}
+            for item in helper("band", str(app.pid), f"{frame['y'] + band:.1f}")]
+
+
+def band_controls(frame: dict, boxes: list[dict], native: list[dict]) -> list[dict]:
+    controls = [{"role": box["role"], "name": box["name"], "x": box["left"], "y": box["top"],
+                 "width": box["right"] - box["left"], "height": box["bottom"] - box["top"]}
+                for box in boxes if box["role"] in CONTROLS]
+    for item in native:
+        if item["role"] not in NATIVE_CONTROLS:
+            continue
+        inside = {**item, "x": item["x"] - frame["x"], "y": item["y"] - frame["y"]}
+        if not any(contains(known, *center(inside)) or contains(inside, *center(known)) for known in controls):
+            controls.append({**inside, "name": inside["name"] if inside["role"] == "AXTextField" else ""})
+    return controls
+
+
+def control_label(control: dict) -> str:
+    x, y = center(control)
+    return control["name"] or f"the unnamed {control['role']} at {x:.0f},{y:.0f}"
+
+
+def on_control(chain: list[dict], control: dict, frame: dict) -> bool:
+    if control["name"]:
+        return hit_is(chain, control["name"])
+    wanted = {**control, "x": frame["x"] + control["x"], "y": frame["y"] + control["y"]}
+    return any(all(abs(link.get(key, math.inf) - wanted[key]) <= 1 for key in ("x", "y", "width", "height"))
+               for link in chain[:3])
+
+
+def across_chrome(record: Record, scratch: Scratch, what: str, reach: tuple[float, float],
+                  targets: Callable[[App, Host | None, dict, float], list],
+                  step: Callable[[App, Host | None, str, dict, float], None]) -> None:
+    host = Host(scratch)
+    record.secrets.append(host.token)
+    host.seed()
+    try:
+        for tag, size, seeded in CHROME:
+            if not seeded:
+                host.stop()
+            with AtWindow(record, scratch, f"{what}, {tag}", host=host if seeded else None, seeded=seeded,
+                          model=seeded, folder=tag.replace(" ", "-")) as at:
+                assert at.app
+                frame = sized(at.app, size)
+                if seeded:
+                    open_agent(at.app, host, LEAD)
+                band = HEAD if seeded else TOPBAR
+                points = targets(at.app, host if seeded else None, frame, band)
+                record.observe(f"{tag}: the points the window is placed to keep clear", points)
+                step(at.app, host if seeded else None, tag, placed(at.app, points, reach), band)
+    finally:
+        host.stop()
+
+
+def lights_at(record: Record, app: App, host: Host | None, tag: str, frame: dict, band: float) -> None:
+    boxes, unmeasured = held_still("the top band holds still", lambda: band_boxes(app, band))
+    lights = frame["lights"]
+    record.check(f"{tag}: the window has its three lights", sorted(light["kind"] for light in lights) == sorted(LIGHTS),
+                 lights, stop=True)
+    rects = [{**screen_rect(frame, box), "role": box["role"], "name": box["name"]} for box in boxes]
+    native = native_band(app, frame, band)
+    record.observe(f"{tag}: the lights and the top band",
+                   {"lights": lights, "band": rects, "native": native, "unmeasured": unmeasured})
+    crossed = light_overlaps(lights, rects + native)
+    record.check(f"{tag}: no light overlaps a control, heading or text box in the top band", not crossed,
+                 crossed or None)
+    controls = band_controls(frame, boxes, native)
+    clicked: list[dict] = []
+    for control in controls:
+        label = control_label(control)
+        now = window_frame(app)
+        x, y = cleared(app, now["x"] + center(control)[0], now["y"] + center(control)[1], f"{tag}: clicking {label}")
+        before = window_frame(app)
+        hit = hit_until(x, y, lambda found: found.get("pid") == app.pid and on_control(found["chain"], control, before)
+                        and not on_light(found["chain"]))
+        shown = held_still("the page holds still before the click", lambda: page_state(app, control))
+        real_click(app, x, y, f"{tag}: clicking {label}")
+        clicked.append(control)
+        changed = wait_quietly(lambda: page_changes(shown, page_state(app, control)), 3) or []
+        record.check(f"{tag}: a real click on {label} opens, selects or focuses something", bool(changed),
+                     None if changed else {"view": shown["view"], "focus": shown["focus"]})
+        after = held_still("the window holds still after the click", lambda: window_frame(app))
+        landed = hit.get("pid") == app.pid and on_control(hit["chain"], control, before)
+        record.check(f"{tag}: a real click on {label} lands on it, not on a light, and leaves the window where it was",
+                     landed and not on_light(hit["chain"]) and not moved(before, after),
+                     None if landed and not on_light(hit["chain"]) and not moved(before, after)
+                     else {"at": [x, y], "hit": hit, "before": before, "after": after})
+        if has_keys(app):
+            real_key(app, "escape")
+        settle_view(app, host)
+    now = window_frame(app)
+    again, _ = held_still("the top band holds still", lambda: band_boxes(app, band))
+    unclicked = [control_label(control) for control in band_controls(now, again, native_band(app, now, band))
+                 if not any(contains(done, *center(control)) for done in clicked)]
+    record.check(f"{tag}: every control in the top band took a click", not unclicked, unclicked or None)
+
+
+def scenario_lights(record: Record, scratch: Scratch) -> None:
+    across_chrome(record, scratch, "clicking beside the window's lights", (0, 0),
+                  lambda app, host, frame, band: [(control_label(control), *center(control)) for control in band_controls(
+                      frame, held_still("the top band holds still", lambda: band_boxes(app, band))[0],
+                      native_band(app, frame, band))],
+                  lambda app, host, tag, frame, band: lights_at(record, app, host, tag, frame, band))
+
+
 SCENARIOS: dict[str, Callable[[Record, Scratch], None]] = {
     "launch": scenario_launch,
     "permission": scenario_permission,
@@ -2584,6 +2865,7 @@ SCENARIOS: dict[str, Callable[[Record, Scratch], None]] = {
     "scrollbars": scenario_scrollbars,
     "nokey": scenario_nokey,
     "trayquestion": scenario_trayquestion,
+    "lights": scenario_lights,
 }
 
 SUMMARIES: dict[str, str] = {
@@ -2617,6 +2899,7 @@ SUMMARIES: dict[str, str] = {
     "scrollbars": "Screen: Settings and New agent lay out the same with classic scroll bars as with overlay ones, New agent centered, and the panel draws a whole focus ring only after a key press.",
     "trayquestion": "Screen: with a question waiting the menu bar glyph is amber with a dark outline, its tooltip names who waits and its count reads 1; it clears while the answer is held behind Undo and comes back on Undo.",
     "nokey": "Screen: without a key at 900 by 700, light and dark, with either scroll bars, every Settings section shows without scrolling and the no-key banner sits in the content column.",
+    "lights": "Screen: at 1280 by 820, at 900 by 600 and on the first run, no window light overlaps a control or heading in the top band, and a real click on each control there lands on it and leaves the window where it was.",
 }
 
 
@@ -2660,7 +2943,7 @@ def attempt(name: str, index: int, keep: bool) -> tuple[Record, dict]:
     finally:
         scratch.stop_all()
         if not record.passed and not record.deferred:
-            evidence = scratch.retain_failure()
+            evidence = scratch.retain_failure(record.secrets)
         if keep:
             record.steps.append({"step": "scratch kept", "observed": str(scratch.root)})
         else:

@@ -141,6 +141,57 @@ class EvidenceTests(unittest.TestCase):
         self.client.ask.assert_called_once_with("quit")
         self.client.close.assert_called_once()
 
+    def test_a_host_that_exits_leaves_the_tail_of_its_log_with_its_token_redacted(self):
+        def scenario(record, scratch):
+            self.scratch = scratch
+            host = probe.Host(scratch)
+            record.secrets.append(host.token)
+            (scratch.root / "host.log").write_text("x" * (probe.HOST_LOG_BYTES * 2) + "\nlistening\n"
+                                                   f"error: data directory is locked, token {host.token}\n"
+                                                   "opening #token=abc123\n")
+            host.proc = Mock(poll=Mock(return_value=1), returncode=1)
+            host._healthy()
+
+        record, entry = self.run_attempt(scenario)
+        self.assertEqual(entry["steps"][-1], {"step": "the scratch Host exited with status 1", "pass": False})
+        exited = self.evidence(entry)["hostExited"]
+        self.assertEqual(self.scratch.exits, [1])
+        self.assertEqual(exited["statuses"], [1])
+        self.assertEqual(exited["log"][-3:], ["listening", "error: data directory is locked, token <redacted>",
+                                              "opening #token=<redacted>"])
+        self.assertLessEqual(sum(len(line) for line in exited["log"]), probe.HOST_LOG_BYTES)
+
+    def test_a_host_that_exits_partway_through_is_recorded_when_it_is_stopped(self):
+        def scenario(record, scratch):
+            self.scratch = scratch
+            host = probe.Host(scratch)
+            host.proc = Mock(poll=Mock(return_value=3), returncode=3)
+            scratch.track(host.stop)
+            calm = probe.Host(scratch)
+            calm.proc = Mock(poll=Mock(side_effect=[None, 0, 0]), returncode=0)
+            calm.stop()
+            calm.stop()
+            record.check("the reply arrives", False)
+
+        record, entry = self.run_attempt(scenario)
+        self.assertEqual(self.evidence(entry)["hostExited"]["statuses"], [3])
+
+    def test_a_failure_with_no_host_exit_copies_no_host_log(self):
+        self.assertNotIn("hostExited", self.evidence(self.run_attempt(self.scenario)[1]))
+
+    def test_the_first_run_host_has_its_own_root_and_database(self):
+        scratch = probe.Scratch()
+        self.addCleanup(scratch.close)
+        shared, first = probe.Host(scratch), probe.Host(scratch, root=probe.own_root(scratch))
+        self.assertEqual(shared.db, scratch.host / "data/guac.db")
+        self.assertNotEqual(first.root, scratch.host)
+        self.assertEqual(first.db, first.root / "data/guac.db")
+        self.assertEqual(first.root.stat().st_mode & 0o777, 0o700)
+        self.assertNotEqual(probe.own_root(scratch), first.root)
+        with patch.object(probe.subprocess, "Popen") as popen, patch.object(probe, "wait_until"):
+            first.start()
+        self.assertEqual(popen.call_args.kwargs["env"]["GUACA_ROOT"], str(first.root))
+
     def test_non_stopping_failure_and_unique_attempt_directories(self):
         def scenario(record, scratch):
             self.scenario(record, scratch, error=False)
@@ -1090,6 +1141,235 @@ class PlacementTests(unittest.TestCase):
         why, moves = self.placed([OURS], lambda moves: [OURS], size=(2000, 820))
         self.assertEqual(why, "a 2000 by 820 window does not fit inside the menu bar and the Dock")
         self.assertEqual(moves, [])
+
+
+LIGHT_FRAMES = [{"kind": kind, "x": 113 + 20 * index, "y": 118, "width": 14, "height": 16}
+                for index, kind in enumerate(("AXCloseButton", "AXMinimizeButton", "AXZoomButton"))]
+FRAME = {"x": 100, "y": 100, "width": 1280, "height": 820, "minimized": False, "lights": LIGHT_FRAMES}
+
+
+def page_box(left, top, width, height):
+    return {"left": left, "top": top, "right": left + width, "bottom": top + height, "width": width,
+            "viewport": {"width": 1280, "height": 820}}
+
+
+class ChromeTests(unittest.TestCase):
+    def test_lengths_are_read_from_the_tokens_in_rem_or_px(self):
+        self.assertEqual(probe.css_length("frame-head-h", ":root {\n  --frame-head-h: 3.5rem;\n}"), 56)
+        self.assertEqual(probe.css_length("topbar-h", ".topbar {\n  --topbar-h: 44px;\n}"), 44)
+        with self.assertRaises(SystemExit):
+            probe.css_length("frame-head-h", ":root {\n  --frame-head-h: calc(2rem + 4px);\n}")
+        self.assertEqual((probe.HEAD, probe.TOPBAR), (56, 44))
+
+    def test_a_control_under_a_light_is_an_overlap_and_one_beside_it_is_not(self):
+        under = {**probe.screen_rect(FRAME, page_box(30, 14, 30, 24)), "role": "button", "name": "Search"}
+        beside = {**probe.screen_rect(FRAME, page_box(80, 14, 30, 24)), "role": "button", "name": "Search"}
+        self.assertEqual(probe.light_overlaps(LIGHT_FRAMES, [under]),
+                         [{"light": "AXMinimizeButton", "role": "button", "name": "Search"},
+                          {"light": "AXZoomButton", "role": "button", "name": "Search"}])
+        self.assertEqual(probe.light_overlaps(LIGHT_FRAMES, [beside]), [])
+
+    def test_a_hit_names_the_control_or_lands_on_a_light(self):
+        chain = [{"role": "AXStaticText", "subrole": "", "name": "Conversation"},
+                 {"role": "AXButton", "subrole": "", "name": "Conversation"}]
+        self.assertTrue(probe.hit_is(chain, "Conversation"))
+        self.assertFalse(probe.hit_is(chain, "Now"))
+        self.assertFalse(probe.on_light(chain))
+        self.assertTrue(probe.on_light([{"role": "AXButton", "subrole": "AXZoomButton", "name": ""}]))
+
+    def test_a_window_moved_resized_or_minimized_has_moved(self):
+        self.assertFalse(probe.moved(FRAME, {**FRAME, "x": 100.5}))
+        self.assertTrue(probe.moved(FRAME, {**FRAME, "x": 160}))
+        self.assertTrue(probe.moved(FRAME, {**FRAME, "height": 1015}))
+        self.assertTrue(probe.moved(FRAME, {**FRAME, "minimized": True}))
+
+    def test_the_first_run_is_connected_to_without_agents(self):
+        documents = iter([1, 1, 2, 2])
+        asked = []
+
+        def page(window, do, **call):
+            asked.append((do, call.get("name")))
+            if do == "ready":
+                return {"loaded": "complete", "since": next(documents)}
+            if do == "view":
+                return {"agents": []}
+            if do == "find":
+                return {"count": int(call["name"] == "Connect your AI")}
+            return None
+
+        probe.connect(Mock(client=Mock(page=Mock(side_effect=page))), Mock(origin="http://127.0.0.1:1", token="t"), [])
+        self.assertIn(("find", "Connect your AI"), asked)
+        self.assertNotIn(("find", "App settings"), asked)
+
+    def lights(self, boxes, hit_chain, after=FRAME, misses=0, effect=True, native=(), keys=True, later=None,
+               text_only=False):
+        record = probe.Record("lights", 1, [])
+        names = {}
+        for role, name, _ in boxes:
+            names.setdefault(role, []).append(name)
+        clicked = []
+
+        def page(window, do, role=None, name=None, **_):
+            if do == "find":
+                shown = names.get(role, []) + (["Search"] if role == "dialog" and clicked and effect else [])
+                return {"names": shown, "count": shown.count(name)}
+            if do in ("view", "focus"):
+                return {}
+            if do == "text":
+                return "Search is open" if clicked and (effect or (text_only and role is None)) else "Manager"
+            return next(box for r, n, box in boxes if (r, n) == (role, name))
+
+        hits = [{"pid": None, "chain": []}] * misses + [{"pid": 42, "chain": hit_chain}]
+        self.looked = 0
+        bands = [list(native), list(native if later is None else later)]
+
+        def helper(*args):
+            if args[0] == "band":
+                return bands[0] if not clicked else bands[1]
+            if args[0] != "hit":
+                return dict(after if clicked else FRAME)
+            self.looked += 1
+            return hits[min(self.looked, len(hits)) - 1]
+
+        self.stills = []
+
+        def still(what, read):
+            self.stills.append(what)
+            return read()
+
+        def poll(check, seconds):
+            for _ in range(5):
+                if (found := check()):
+                    return found
+            return None
+
+        app = Mock(pid=42, client=Mock(page=Mock(side_effect=page)))
+        with patch.object(probe, "helper", side_effect=helper), \
+             patch.object(probe, "real_click", side_effect=lambda *_: clicked.append(True)) as click, \
+             patch.object(probe, "has_keys", return_value=keys), patch.object(probe, "real_key") as key, \
+             patch.object(probe, "held_still", side_effect=still), \
+             patch.object(probe, "cleared", side_effect=lambda app, x, y, what: (x, y)), \
+             patch.object(probe, "wait_quietly", side_effect=poll), patch.object(probe, "settle_view"):
+            try:
+                probe.lights_at(record, app, None, "default", FRAME, 56)
+            except probe.Failed:
+                pass
+        self.key = key
+        return record, click
+
+    def test_a_click_that_changes_nothing_on_the_page_fails_and_escape_is_posted_only_with_the_keyboard(self):
+        search = [("button", "Search", page_box(80, 14, 30, 24))]
+        mine = [{"role": "AXButton", "subrole": "", "name": "Search"}]
+        record, _ = self.lights(search, mine, effect=False)
+        self.assertFalse(record.passed)
+        self.assertIn({"step": "default: a real click on Search opens, selects or focuses something", "pass": False,
+                       "detail": {"view": {}, "focus": {}}}, record.steps)
+        self.key.assert_called_once()
+        self.assertEqual(self.key.call_args.args[1:], ("escape",))
+        record, _ = self.lights(search, mine, keys=False)
+        self.assertTrue(record.passed, record.steps)
+        self.key.assert_not_called()
+
+    def test_page_text_that_changes_elsewhere_does_not_prove_a_click_and_the_page_is_steady_first(self):
+        search = [("button", "Search", page_box(80, 14, 30, 24))]
+        mine = [{"role": "AXButton", "subrole": "", "name": "Search"}]
+        record, _ = self.lights(search, mine, effect=False, text_only=True)
+        self.assertFalse(record.passed)
+        record, _ = self.lights(search, mine)
+        self.assertTrue(record.passed, record.steps)
+        self.assertIn("the page holds still before the click", self.stills)
+
+    def test_an_unnamed_control_beside_the_lights_is_found_by_its_frame_and_clicked(self):
+        icon = {"x": 290, "y": 112, "width": 28, "height": 28, "role": "AXButton", "name": ""}
+        chain = [{"role": "AXButton", "subrole": "", "name": "", "x": 290, "y": 112, "width": 28, "height": 28}]
+        record, click = self.lights([], chain, native=[icon])
+        self.assertTrue(record.passed, record.steps)
+        click.assert_called_once()
+        self.assertEqual(click.call_args.args[1:3], (304.0, 126.0))
+        self.assertIn("default: a real click on the unnamed AXButton at 204,26 lands on it, not on a light, "
+                      "and leaves the window where it was", [step["step"] for step in record.steps])
+        elsewhere = [{**chain[0], "x": 400}]
+        record, _ = self.lights([], elsewhere, native=[icon])
+        self.assertFalse(record.passed)
+
+    def test_two_same_named_controls_are_each_clicked_and_one_left_over_fails(self):
+        left = {"x": 290, "y": 112, "width": 28, "height": 28, "role": "AXButton", "name": "Copy"}
+        right = {**left, "x": 330}
+        chain = [{"role": "AXButton", "subrole": "", "name": "", "x": 290, "y": 112, "width": 28, "height": 28}]
+        record, click = self.lights([], chain, native=[left, right])
+        self.assertEqual(click.call_count, 2)
+        record, click = self.lights([], chain, native=[left], later=[left, right])
+        self.assertEqual(click.call_count, 1)
+        self.assertIn({"step": "default: every control in the top band took a click", "pass": False,
+                       "detail": ["the unnamed AXButton at 244,26"]}, record.steps)
+
+    def test_plain_text_under_a_light_fails_though_the_page_names_no_control_there(self):
+        about = {"x": 125, "y": 120, "width": 120, "height": 14, "role": "AXStaticText", "name": "Independent agent",
+                 "value": None}
+        record, click = self.lights([], [], native=[about])
+        self.assertFalse(record.passed)
+        crossed = next(step for step in record.steps if "no light overlaps" in step["step"])
+        self.assertIn({"light": "AXCloseButton", "role": "AXStaticText", "name": "Independent agent"}, crossed["detail"])
+        click.assert_not_called()
+        record, _ = self.lights([], [], native=[{**about, "x": 300}])
+        self.assertTrue(record.passed, record.steps)
+
+    def test_a_click_beside_the_lights_that_lands_on_its_control_passes(self):
+        record, click = self.lights([("button", "Search", page_box(80, 14, 30, 24)),
+                                     ("heading", "Manager", page_box(300, 400, 80, 24))],
+                                    [{"role": "AXButton", "subrole": "", "name": "Search"}])
+        self.assertTrue(record.passed, record.steps)
+        click.assert_called_once()
+        self.assertEqual(click.call_args.args[1:3], (195.0, 126.0))
+
+    def test_a_hit_that_finds_nothing_at_first_is_looked_at_again_and_a_lasting_miss_fails_naming_it(self):
+        search = [("button", "Search", page_box(80, 14, 30, 24))]
+        mine = [{"role": "AXButton", "subrole": "", "name": "Search"}]
+        record, click = self.lights(search, mine, misses=2)
+        self.assertTrue(record.passed, record.steps)
+        self.assertEqual(self.looked, 3)
+        record, _ = self.lights(search, mine, misses=9)
+        self.assertFalse(record.passed)
+        self.assertEqual(self.looked, 5)
+        landed = next(step for step in record.steps if "lands on it" in step["step"])
+        self.assertEqual(landed["detail"]["hit"], {"pid": None, "chain": []})
+
+    def test_a_click_that_lands_on_a_light_or_moves_the_window_fails(self):
+        on_light = [{"role": "AXButton", "subrole": "AXZoomButton", "name": "Search"}]
+        record, _ = self.lights([("button", "Search", page_box(80, 14, 30, 24))], on_light)
+        self.assertFalse(record.passed)
+        mine = [{"role": "AXButton", "subrole": "", "name": "Search"}]
+        record, _ = self.lights([("button", "Search", page_box(80, 14, 30, 24))], mine, {**FRAME, "y": 160})
+        self.assertFalse(record.passed)
+
+    def test_the_window_is_placed_to_keep_the_band_controls_clear_before_each_window_is_checked(self):
+        boxes = [{"role": "button", "name": "Search", **page_box(80, 14, 30, 24)},
+                 {"role": "heading", "name": "Manager", **page_box(300, 16, 90, 24)}]
+        self.assertEqual([(probe.control_label(c), *probe.center(c)) for c in probe.band_controls(FRAME, boxes, [])],
+                         [("Search", 95.0, 26.0)])
+        record = probe.Record("lights", 1, [])
+        stepped = []
+        at = Mock(app=Mock(pid=42))
+        window = Mock(__enter__=Mock(return_value=at), __exit__=Mock(return_value=False))
+        order = []
+        shared = Mock(token="t", stop=Mock(side_effect=lambda: order.append("stop")))
+        window.__enter__.side_effect = lambda: order.append("open") or at
+        with patch.object(probe, "Host", return_value=shared), patch.object(probe, "AtWindow", return_value=window) as probe_windows, \
+             patch.object(probe, "sized", return_value=FRAME), patch.object(probe, "open_agent"), \
+             patch.object(probe, "placed", side_effect=lambda app, points, reach: {**FRAME, "x": 0, "y": 30}) as place:
+            probe.across_chrome(record, Mock(), "clicking", (60, 40), lambda app, host, frame, band: [("Search", 95, band)],
+                                lambda app, host, tag, frame, band: stepped.append((tag, frame["x"], frame["y"], band)))
+        self.assertEqual([c.args[1:] for c in place.call_args_list],
+                         [([("Search", 95, 56)], (60, 40))] * 2 + [([("Search", 95, 44)], (60, 40))])
+        self.assertEqual(stepped, [("default", 0, 30, 56), ("compact", 0, 30, 56), ("first run", 0, 30, 44)])
+        self.assertEqual([(c.kwargs["folder"], c.kwargs["model"], c.kwargs["seeded"]) for c in probe_windows.call_args_list],
+                         [("default", True, True), ("compact", True, True), ("first-run", False, False)])
+        self.assertEqual(order[:4], ["open", "open", "stop", "open"])
+
+    def test_a_heading_under_a_light_fails_and_is_never_clicked(self):
+        record, click = self.lights([("heading", "Manager", page_box(10, 14, 80, 24))], [])
+        self.assertFalse(record.passed)
+        click.assert_not_called()
 
 
 class TrayTests(unittest.TestCase):

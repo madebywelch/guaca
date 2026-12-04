@@ -292,6 +292,28 @@ case "icon":
     let bar = attribute(AXUIElementCreateApplication(pid), "AXExtrasMenuBar")
     guard let item = bar.map({ children($0 as! AXUIElement) })?.first else { refuse("no menu bar icon for \(pid)") }
     emit(frame(item))
+case "band":
+    trusted()
+    let rest = Array(args.dropFirst())
+    guard rest.count == 2, let pid = Int32(rest[0]), let bottom = Double(rest[1]), let window = mainWindow(pid)
+    else { refuse("band needs the pid of an app with a window and a bottom edge") }
+    let shown: Set<String> = ["AXStaticText", "AXButton", "AXHeading", "AXTextField", "AXTextArea", "AXLink",
+                              "AXRadioButton", "AXComboBox", "AXPopUpButton", "AXCheckBox", "AXImage"]
+    let lights: Set<String> = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"]
+    func inBand(_ element: AXUIElement, depth: Int) -> [[String: Any]] {
+        var placed = frame(element)
+        let top = placed["y"] as! CGFloat, width = placed["width"] as! CGFloat, height = placed["height"] as! CGFloat
+        if depth > deepest || (height > 0 && top >= CGFloat(bottom)) { return [] }
+        let role = attribute(element, kAXRoleAttribute as String) as? String ?? ""
+        let subrole = attribute(element, kAXSubroleAttribute as String) as? String ?? ""
+        var own: [[String: Any]] = []
+        if shown.contains(role) && !lights.contains(subrole) && width > 0 && height > 0 {
+            placed["role"] = role
+            own = [placed]
+        }
+        return own + children(element).flatMap { inBand($0, depth: depth + 1) }
+    }
+    emit(inBand(window, depth: 0))
 case "find":
     trusted()
     let rest = Array(args.dropFirst())
@@ -592,5 +614,5 @@ case "scroll":
     CGWarpMouseCursorPosition(back)
     emit(["scrolled": lines, "moved": before == nil ? NSNull() : (after != before) as Any])
 default:
-    refuse("usage: system access|front|watch-front|idle|windows|owner-windows|press|press-group|press-one|find|group-frame|describe|capture|click-icon|icon|key|size|status-item|screen|frame|place|unminimize|hit|click|drag|scroll")
+    refuse("usage: system access|front|watch-front|idle|windows|owner-windows|press|press-group|press-one|find|group-frame|describe|capture|click-icon|icon|band|key|size|status-item|screen|frame|place|unminimize|hit|click|drag|scroll")
 }

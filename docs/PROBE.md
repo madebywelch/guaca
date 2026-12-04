@@ -160,9 +160,14 @@ Only these phases are accepted:
 
 State retains only boolean visibility, focus, and minimization fields for the
 fixed `main` and `menubar` windows, and the menu bar's boolean `attached`,
-`panel`, and `panelVisible` fields. Evidence never copies app or Host logs,
+`panel`, and `panelVisible` fields. Evidence never copies app logs,
 configuration, databases, session files, credentials, messages, titles,
-exception text, or arbitrary payloads.
+exception text, or arbitrary payloads. The one log it keeps is the scratch
+Host's, and only when a Host exited on its own during the attempt:
+`hostExited` holds the exit statuses and the last 60 lines of the last 8 KiB
+of `host.log`, with every Host token the run made and any `#token=` value
+redacted, so a Host that will not start, or that stops partway through a
+scenario, names its cause.
 
 `python3 scripts/probe.test.py` checks retention, sanitization, and teardown
 without launching the app or using the screen. `./scripts/ci.sh scripts`
@@ -327,6 +332,7 @@ keeps a walk of the tree to a fraction of a second.
 | `scrollbars` | Screen: the app launched twice, with `-AppleShowScrollBars Always` and then `WhenScrolling` for that process alone, never the global preference. The Settings section list, the General section, the Your name field and the Provider pane are as wide and at the same place in both, and New agent is centered on the window and as wide; the section list's gutter proves each mode took. In both, the menu bar panel opened by a real click draws no focus ring, and a real Tab draws a whole one on an agent row. Two layout changes passed Linux and moved on the Mac, where classic scroll bars take room. |
 | `nokey` | Screen: with no API key and a seeded group, the window sized to 900 by 700 through Accessibility, Settings opened in light and then dark, with classic and then overlay scroll bars. Each time the section list ends inside the window, all thirteen sections lie inside it, and the "Add an API key" banner starts right of the list, in the content column. Above the page, that banner once pushed About out of view at this size. |
 | `trayquestion` | Screen: the menu bar icon read through Accessibility (its tooltip and count) and captured from its own frame. With nothing waiting it has no amber; with the stand-in model's question waiting it is amber, a dark outline meets the amber on at least four in five of its sides, a dark eye sits inside it, the tooltip says Researcher is waiting on you and the count reads 1; while the answer is held behind Undo, with the question still on the host, the amber and the tooltip clear; Undo brings both back. On a dark menu bar the bar itself passes for the outline, so the outline is only proven on a light one. |
+| `lights` | Screen: three windows in turn, each from its own copy of the app: at 1280 by 820 and 900 by 600 with the seeded group and the loopback stand-in model, so no API key banner takes the head (the compact roster below 961 points), and on the first run, which has no key and gets a Host of its own, with its own data directory, once the seeded one has stopped. Every button, tab, field and heading the page shows in the top band (the window head, or the first run's top bar) is measured by its box, and so is every text, button, field, link and image Accessibility finds there, which takes in plain text such as the line under the agent's name and controls that share a name. No close, minimize or zoom light overlaps any of them. The controls there are the page's named ones and every button, field, link, checkbox or pop-up Accessibility finds that lies on none of them, so a control with no name or a shared name is kept by its frame. The window is placed so that the center of each is clear, and each takes a real click at its center: Accessibility's element at that point, asked again for up to a second while it finds nothing or something else, is the control (by name, or by frame for one without a name of its own), not a light; the page, steady before the click, shows the click took through the state a band control can change (the selected agent, focus, the clicked control's own text, or the dialogs, menus, lists, logs, landmarks and search fields shown), never through text elsewhere on the page; and the window keeps its frame. A real Escape, posted only while the main window holds the keyboard, and a page reset follow each click. Measured again at the end, every control in the band must be one that took a click. |
 
 The screen scenarios press system UI found by accessibility role and name, only
 inside the group whose text names the test build, and only while nobody has
