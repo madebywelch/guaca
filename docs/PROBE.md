@@ -264,10 +264,14 @@ the app says it did.
 `log stream` drops lines when the daemons it watches are busy: usernoted,
 sweeping the bundles earlier runs registered, has lost the very line a step
 waited for while the persisted log still held it. So the stream answers "seen"
-quickly, and only `log show` over the same window answers "not there": a wait
-that runs out asks the persisted log before it fails, a count or an absence is
-asserted on both, and a log that cannot be read back makes the step unknown,
-never absent. A line only the persisted log had is listed in the run's
+quickly, and only `log show` over the same window answers "not there": while a
+wait runs it also asks the persisted log, at most once every two seconds after
+the last read ends, so a dropped line is found while what it announces is still
+on screen; a wait that runs out asks the persisted log once more before it
+fails, a line the stream missed counts wherever the stream is matched, a count
+or an absence is asserted on both, and a log that cannot be read back makes the
+step unknown, never absent. A read that fails while the wait still runs leaves
+the stream to answer. A line only the persisted log had is listed in the run's
 `streamMissed`, so a run says how often its live observer was wrong.
 
 `scripts/probe/system.swift` is compiled on first use into
