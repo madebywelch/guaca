@@ -1069,6 +1069,26 @@ lets go, and writes nothing. The check and the write are one statement, so there
 is no window for a token to land in, and no threshold to tune: one pixel up is a
 decision, because from the operator's side it was one.
 
+The offset can move with nobody touching it, though. When rows leave the end, or
+the box grows for a moment, the engine clamps the offset to the end there is,
+and when the content comes back in the same task WebKit, which draws the desktop
+app, leaves the offset where it was clamped. Chromium does not show it, so only
+the desktop app did: a hand-off pinning its map left the transcript a few
+hundred pixels above its newest line, let go. So `lib/follow.ts` also watches
+two things that can clamp: the box's own resize, and every element removed
+around it or inside it, including removals still queued when it looks. After one
+of those, an offset below the one it wrote is the layout's doing and it writes
+the end again. That lasts until the end is written or two frames have passed,
+whichever is first; then the first rule is back. Additions are left to the
+callers, so a card unfolding in the last row stays where it starts. The
+exception is an operator who asked to move: a wheel turned up, a touch on the
+log, focus moving into it, Tab or an upward key, or a press anywhere in it. An
+ask lasts two frames after it arrives, a press two frames after the pointer
+comes up, loses capture or moves with no button down, a drag ends or the window
+loses focus, and no write clears it sooner. Revealing a message picked from
+search lets go only when the reveal actually moved the box, because no input of
+the operator's announces that move.
+
 Scroll events keep the half of the job that has no race in it, which is noticing
 the operator come back. Nothing is being written by then, so a late event costs
 nothing, and this end is worth being generous about: stopping a few pixels short

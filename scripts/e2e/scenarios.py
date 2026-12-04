@@ -1701,6 +1701,139 @@ def scenario_handoff(w: World) -> None:
     no_unscripted(w)
 
 
+WEEK_ASK = "Read me the week's notes in full."
+WEEK_NOTES = "\n\n".join(f"Note {n}: the {day} review moved two items forward and parked one for the next planning round."
+                         for n, day in enumerate(("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+                                                  "Sunday", "second Monday", "second Tuesday", "second Wednesday",
+                                                  "second Thursday", "second Friday"), 1))
+LOG_PLACE = """(async () => {
+  const frame = () => new Promise(done => requestAnimationFrame(done));
+  await frame();
+  await frame();
+  const log = document.querySelector('[role=log]');
+  return {behind: Math.round(log.scrollHeight - log.scrollTop - log.clientHeight), top: Math.round(log.scrollTop),
+          overflows: log.scrollHeight - log.clientHeight > 200, height: log.clientHeight, same: log === window.__log};
+})()"""
+
+
+def log_place(w: World) -> dict:
+    return w.ui.evaluate(LOG_PLACE, await_promise=True)
+
+
+def scroll_up(w: World) -> int:
+    ui = w.ui
+    box = ui.evaluate("(() => { const r = document.querySelector('[role=log]').getBoundingClientRect();"
+                      " return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+    ui.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": box[0], "y": box[1]})
+    ui.send("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": box[0], "y": box[1], "deltaX": 0, "deltaY": -240})
+    w.wait("the log has scrolled up and come to rest", lambda: (lambda one, two: one["behind"] > 120
+                                                                and one["top"] == two["top"])(log_place(w), log_place(w)))
+    return log_place(w)["top"]
+
+
+def scenario_logend(w: World) -> None:
+    first_go = threading.Event()
+    second_go = threading.Event()
+    analyst = threading.Event()
+    never = threading.Event()
+
+    def script(c: Call) -> Reply | None:
+        if c.last_user == "ping":
+            return say("pong")
+        results = c.tool_results()
+        if c.speaker == AGENT:
+            if c.last_user.endswith("Say hello."):
+                return say(HELLO)
+            if c.last_user.endswith(WEEK_ASK):
+                return say(WEEK_NOTES)
+            for ask, question, gate in ((ASK_BOTH, FILINGS_Q, first_go), (ASK_AGAIN, LEASE_Q, second_go)):
+                if c.last_user.endswith(ask):
+                    return say("I asked them both.") if results else held(gate, call(
+                        "send_message", to=["Researcher", "Analyst"], text=question, intent="work"))
+            if A_SAYS in c.last_user:
+                return say(BOTH_SAID)
+            if R_SAYS in c.last_user:
+                return say("Researcher answered.")
+        if c.speaker == "Researcher" and (FILINGS_Q in c.last_user or LEASE_Q in c.last_user):
+            return say(R_SAYS)
+        if c.speaker == "Analyst" and FILINGS_Q in c.last_user:
+            return held(analyst, say(A_SAYS))
+        if c.speaker == "Analyst" and LEASE_Q in c.last_user:
+            return held(never, say(A_SAYS))
+        return None
+
+    w.model.script = script
+    w.start()
+    ui = w.ui
+    ui.desktop(1100, 720)
+    first_run(w)
+    settled(w, 1)
+    new_agent(w, "Researcher", "Find sources and say where each came from.")
+    new_agent(w, "Analyst", "Read the numbers and say what moved.")
+    write(w, AGENT, WEEK_ASK)
+    w.wait("the long reply fills the log", lambda: "Note 12" in conversation(w) and log_place(w)["overflows"])
+    write(w, AGENT, ASK_BOTH)
+    w.wait("the lead is about to hand the task off", lambda: any(
+        entry["asked"].endswith(ASK_BOTH) for entry in w.model.by(AGENT)))
+    ui.evaluate("void (window.__log = document.querySelector('[role=log]'))")
+    before = w.wait("the log is at its end before the map pins itself", lambda: (lambda p: p["behind"] <= 1 and p)(
+        log_place(w)))
+    first_go.set()
+    w.wait("the map pins itself above the log", lambda: "waiting for Analyst" in working_line(w)
+           and ui.find("region", "Tasks in progress") and painted_task_map(ui))
+    pinned = log_place(w)
+    w.check("a log at its end stays at its end when a task map pins itself above it",
+            pinned["behind"] <= 1 and pinned["height"] < before["height"],
+            observed=pinned["behind"] <= 1, detail={"before": before, "after": pinned})
+
+    places = {}
+    ui.click("button", "Task map", exact=False)
+    w.wait("the map folds", lambda: not ui.evaluate("document.querySelector('.task-map-stack .task-map__graph')"))
+    places["folded"] = log_place(w)
+    ui.click("button", "Task map", exact=False)
+    w.wait("the map unfolds", lambda: painted_task_map(ui))
+    places["unfolded"] = log_place(w)
+    for size in ((1100, 560), (860, 720), (1100, 720)):
+        ui.desktop(*size)
+        places[f"{size[0]}x{size[1]}"] = log_place(w)
+    w.check("a log at its end stays at its end when the map folds, unfolds or the window is resized",
+            all(p["behind"] <= 1 for p in places.values()), observed={k: p["behind"] <= 1 for k, p in places.items()},
+            detail=places)
+
+    reading = {}
+    top = scroll_up(w)
+    ui.click("button", "Task map", exact=False)
+    w.wait("the map folds under a reader", lambda: not ui.evaluate(
+        "document.querySelector('.task-map-stack .task-map__graph')"))
+    reading["folded"] = log_place(w)
+    ui.click("button", "Task map", exact=False)
+    w.wait("the map unfolds under a reader", lambda: painted_task_map(ui))
+    reading["unfolded"] = log_place(w)
+    for size in ((1100, 560), (1100, 720)):
+        ui.desktop(*size)
+        reading[f"{size[0]}x{size[1]}"] = log_place(w)
+    w.check("a reader who scrolled up keeps their place when the map folds, unfolds or the window is resized",
+            all(p["top"] == top and p["behind"] > 1 for p in reading.values()),
+            observed={k: p["top"] == top for k, p in reading.items()}, detail={"top": top, "places": reading})
+
+    analyst.set()
+    w.wait("the first hand-off settles and its map leaves", lambda: BOTH_SAID in conversation(w)
+           and not ui.find("region", "Tasks in progress"))
+    write(w, AGENT, ASK_AGAIN)
+    w.wait("the lead is about to hand off again", lambda: any(
+        entry["asked"].endswith(ASK_AGAIN) for entry in w.model.by(AGENT)))
+    w.wait("the log is at its end after sending", lambda: log_place(w)["behind"] <= 1)
+    top = scroll_up(w)
+    second_go.set()
+    w.wait("the second map pins itself above a reader", lambda: "waiting for Analyst" in working_line(w)
+           and ui.find("region", "Tasks in progress") and painted_task_map(ui))
+    after = log_place(w)
+    w.check("a reader who scrolled up keeps their place when a task map pins itself above the log",
+            after["top"] == top and after["behind"] > 1, observed=after["top"] == top,
+            detail={"top": top, "after": after})
+    no_unscripted(w)
+
+
 FAILED_TOGETHER = (f"{AGENT} was working on this and another conversation together when a model call failed, so "
                    "this was not finished. Review any actions already taken before retrying.")
 
@@ -5154,6 +5287,16 @@ SCENARIOS: dict[str, Scenario] = {
         "reload prefers the running conversation to the last open conversation",
         "after a restart mid-turn the clock goes on from the first Host's start rather than from zero",
         "Stop ends the run and replaces the working controls with the stopped transcript",
+        "every model call was one the scenario scripted",
+    )),
+    "logend": Scenario(scenario_logend, "A log at its end stays at its end when a task map pins itself above it, "
+                       "folds, unfolds or the window is resized; a reader who scrolled up keeps their place through "
+                       "each of the same changes.",
+    (
+        "a log at its end stays at its end when a task map pins itself above it",
+        "a log at its end stays at its end when the map folds, unfolds or the window is resized",
+        "a reader who scrolled up keeps their place when the map folds, unfolds or the window is resized",
+        "a reader who scrolled up keeps their place when a task map pins itself above the log",
         "every model call was one the scenario scripted",
     )),
     "handoff": Scenario(scenario_handoff, "An agent asks two colleagues; a live card shows each face, the question, a "
