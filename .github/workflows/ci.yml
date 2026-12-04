@@ -45,7 +45,9 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - run: rustup toolchain install
+      - run: |
+          rustup toolchain install
+          rustup default "$(rustup show active-toolchain | awk '{print $1}')"
       - env:
           GRANTS_APPROVALS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
         run: ./scripts/ci.sh grants
@@ -110,7 +112,9 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - run: rustup toolchain install
+      - run: |
+          rustup toolchain install
+          rustup default "$(rustup show active-toolchain | awk '{print $1}')"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -145,7 +149,9 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - run: rustup toolchain install
+      - run: |
+          rustup toolchain install
+          rustup default "$(rustup show active-toolchain | awk '{print $1}')"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
@@ -218,7 +224,9 @@ jobs:
             sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
             sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y "$RUNNER_TEMP/chrome.deb"
           fi
-      - run: rustup toolchain install
+      - run: |
+          rustup toolchain install
+          rustup default "$(rustup show active-toolchain | awk '{print $1}')"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
