@@ -700,6 +700,11 @@ class Host:
         with sqlite3.connect(f"file:{self.db}?mode=ro", uri=True) as conn:
             return conn.execute("SELECT id FROM agents WHERE name=?", (name,)).fetchone()[0]
 
+    def said(self, name: str, text: str) -> bool:
+        with sqlite3.connect(f"file:{self.db}?mode=ro", uri=True) as conn:
+            return conn.execute("SELECT 1 FROM messages WHERE from_agent=? AND to_kind='human' AND instr(parts, ?) > 0",
+                                (self.agent_id(name), json.dumps(text)[1:-1])).fetchone() is not None
+
     def call(self, name: str, **args: Any) -> Any:
         request = urllib.request.Request(
             f"{self.origin}/v1/call",
@@ -1882,7 +1887,8 @@ SETTINGS_SECTIONS = ("General", "Host", "Provider", "Limits", "Permissions", "Ma
 class AtWindow:
 
     def __init__(self, record: Record, scratch: Scratch, what: str, scroll_bars: str = "",
-                 model: bool = False, host: Host | None = None, seeded: bool = True, folder: str = "") -> None:
+                 model: type[StandIn] | None = None, host: Host | None = None, seeded: bool = True,
+                 folder: str = "") -> None:
         self.record = record
         self.folder = folder or scroll_bars
         self.seeded = seeded
@@ -1915,7 +1921,7 @@ class AtWindow:
                 self.host.start()
         assert self.host
         if self.model:
-            self.stand_in = StandIn(self.scratch)
+            self.stand_in = self.model(self.scratch)
             self.host.use(self.stand_in)
         self.app = App(self.scratch, folder=self.folder)
         screen_step(self.what)
@@ -2278,7 +2284,7 @@ def tray_faults(states: dict) -> list[str]:
 
 
 def scenario_trayquestion(record: Record, scratch: Scratch) -> None:
-    with AtWindow(record, scratch, "reading the menu bar icon while a question waits", model=True) as at:
+    with AtWindow(record, scratch, "reading the menu bar icon while a question waits", model=StandIn) as at:
         assert at.app and at.host
         app, host = at.app, at.host
         shot = str(scratch.root / "status-item.png")
@@ -2318,7 +2324,7 @@ def in_order(text: str, names: list[str]) -> list[str]:
 
 
 def scenario_agentkeys(record: Record, scratch: Scratch) -> None:
-    with AtWindow(record, scratch, "moving between agents with the keyboard", model=True) as at:
+    with AtWindow(record, scratch, "moving between agents with the keyboard", model=StandIn) as at:
         assert at.app and at.app.client and at.host
         app, host, client = at.app, at.host, at.app.client
         names = {host.agent_id(name): name for name in AGENTS}
@@ -2372,7 +2378,7 @@ def scenario_agentkeys(record: Record, scratch: Scratch) -> None:
 
 
 def scenario_menuanswer(record: Record, scratch: Scratch) -> None:
-    with AtWindow(record, scratch, "answering from the command menu", model=True) as at:
+    with AtWindow(record, scratch, "answering from the command menu", model=StandIn) as at:
         assert at.app and at.host
         app, host = at.app, at.host
         host.send(ASKER, f"{StandIn.ASK}: ask me something")
@@ -2770,7 +2776,7 @@ def across_chrome(record: Record, scratch: Scratch, what: str, reach: tuple[floa
             if not seeded:
                 host.stop()
             with AtWindow(record, scratch, f"{what}, {tag}", host=host if seeded else None, seeded=seeded,
-                          model=seeded, folder=tag.replace(" ", "-")) as at:
+                          model=StandIn if seeded else None, folder=tag.replace(" ", "-")) as at:
                 assert at.app
                 frame = sized(at.app, size)
                 if seeded:
@@ -3046,7 +3052,7 @@ def scenario_doubleclick(record: Record, scratch: Scratch) -> None:
     record.check("the double-click setting is one the probe knows how to check", expected is not None,
                  None if expected else setting, stop=True)
     assert expected
-    with AtWindow(record, scratch, "double-clicking the window's head", model=True) as at:
+    with AtWindow(record, scratch, "double-clicking the window's head", model=StandIn) as at:
         assert at.app and at.host
         app = at.app
         frame = sized(app, DEFAULT)
@@ -3062,6 +3068,327 @@ def scenario_doubleclick(record: Record, scratch: Scratch) -> None:
             double_click_at(record, app, found[0], expected)
         finally:
             restore_frame(app, frame)
+
+
+MAP_SHARE = 0.30
+SUMMARY = ("Task map", "Hand-off")
+COLLEAGUES = ("Researcher", "Critic")
+HELD_FOR = 240
+
+
+class Held(StandIn):
+
+    MAP = "PROBE-MAP"
+    BRIEF = "Pull the full terms of both lease offers and check the mileage."
+    DONE = "Done: offer A is cheaper."
+    ASKED = "Asked them."
+
+    def __init__(self, scratch: Scratch) -> None:
+        super().__init__(scratch)
+        self.release = threading.Event()
+        scratch.track(self.release.set)
+
+    def answer(self, messages: list[dict]) -> list[dict]:
+        system = " ".join(str(m.get("content")) for m in messages if m.get("role") == "system")
+        asked = next((m for m in reversed(messages) if m.get("role") == "user"), {})
+        usage = {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
+
+        def say(text: str) -> list[dict]:
+            return [{"choices": [{"index": 0, "delta": {"content": text}}]},
+                    {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage}]
+
+        if f"You are {LEAD}" in system:
+            if self.MAP in str(asked.get("content") or "") and not any(m.get("role") == "tool" for m in messages):
+                call = {"index": 0, "id": "call_map", "type": "function", "function": {
+                    "name": "send_message",
+                    "arguments": json.dumps({"to": list(COLLEAGUES), "text": self.BRIEF, "intent": "work"})}}
+                return [{"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]},
+                        {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], "usage": usage}]
+            return say(self.ASKED)
+        self.release.wait(HELD_FOR)
+        return say(self.DONE)
+
+
+def map_share(tabs: dict, shown: dict, log: dict) -> float:
+    return (shown["bottom"] - shown["top"]) / (log["viewport"]["height"] - tabs["bottom"])
+
+
+def map_box(app: App, log: dict) -> dict | None:
+    frame = window_frame(app)
+    found = helper("find", str(app.pid), "AXGroup", "Task map")
+    if len(found) != 1:
+        return None
+    return {"top": max(found[0]["y"] - frame["y"], 0),
+            "bottom": min(found[0]["y"] + found[0]["height"] - frame["y"], log["viewport"]["height"])}
+
+
+def pinned_map(app: App) -> tuple[dict, dict, dict | None]:
+    tabs, log = pane_body(app)
+    return tabs, log, map_box(app, log)
+
+
+def map_form(lead: dict, branches: list[dict]) -> str | None:
+    if not branches or any(abs(branch["left"] - branches[0]["left"]) > 1 for branch in branches):
+        return None
+    if all(branch["left"] >= lead["right"] - 1 for branch in branches) and branches[0]["top"] < lead["bottom"]:
+        return "graph"
+    if all(branch["top"] >= lead["bottom"] - 1 for branch in branches) and branches[0]["left"] < lead["right"]:
+        return "list"
+    return None
+
+
+def scroll_lines(box: dict, top: float, bottom: float) -> int:
+    if box["top"] < top - 0.5:
+        return 2
+    if box["bottom"] > bottom + 0.5:
+        return -2
+    return 0
+
+
+def flipped(name: str) -> str:
+    return "Show map" if name.endswith("Hide map") else "Hide map"
+
+
+def summary_name(app: App) -> str | None:
+    assert app.client
+    return next((name for name in app.client.page("main", do="find", role="button")["names"]
+                 if name.startswith(SUMMARY)), None)
+
+
+def shown_box(app: App, role: str, name: str) -> dict | None:
+    assert app.client
+    return app.client.page("main", do="box", role=role, name=name) if count(app, role, name) == 1 else None
+
+
+def pane_body(app: App) -> tuple[dict, dict]:
+    assert app.client
+    return (app.client.page("main", do="box", role="button", name="Conversation"),
+            app.client.page("main", do="box", role="log", name=f"Conversation with {LEAD}"))
+
+
+def pane_points(tabs: dict, log: dict) -> list[tuple[str, float, float]]:
+    middle = (log["left"] + log["right"]) / 2
+    return [("the Conversation tab", (tabs["left"] + tabs["right"]) / 2, (tabs["top"] + tabs["bottom"]) / 2),
+            ("the top of the pane body", middle, tabs["bottom"] + EDGE),
+            ("the middle of the log", middle, (log["top"] + log["bottom"]) / 2),
+            ("the bottom of the log", middle, log["bottom"] - EDGE)]
+
+
+def settled_points(app: App) -> list[tuple[str, float, float]]:
+    shown = [("the hand-off summary", shown_box(app, "button", summary_name(app) or ""))]
+    shown += [(f"{name}'s node", shown_box(app, "button", name)) for name in (LEAD, *COLLEAGUES)]
+    return [(label, (box["left"] + box["right"]) / 2, (box["top"] + box["bottom"]) / 2) for label, box in shown if box]
+
+
+def placed_for_pane(app: App, size: tuple[int, int]) -> dict:
+    sized(app, size)
+    return placed(app, pane_points(*held_still("the pane holds still", lambda: pane_body(app))))
+
+
+GRAPH_FROM = 740
+
+
+def column_widths(app: App) -> dict[str, float]:
+    assert app.client
+    sidebar = app.client.page("main", do="box", role="navigation", name="Agent conversations")
+    _, log = pane_body(app)
+    edge = sidebar["viewport"]["width"]
+    return {"outer": edge - sidebar["right"], "content": log["width"] + 2 * (edge - log["right"])}
+
+
+def reply_box(app: App, log: dict) -> dict | None:
+    frame = window_frame(app)
+    boxes = [{"left": one["x"] - frame["x"], "right": one["x"] + one["width"] - frame["x"],
+              "top": one["y"] - frame["y"], "bottom": one["y"] + one["height"] - frame["y"]}
+             for one in helper("find", str(app.pid), "AXStaticText", Held.ASKED)]
+    inside = [box for box in boxes if log["left"] <= (box["left"] + box["right"]) / 2 <= log["right"]]
+    return max(inside, key=lambda box: box["top"], default=None)
+
+
+def scroll_to_reply(app: App, shown: dict, tries: int = 30) -> dict | None:
+    for _ in range(tries):
+        _, log = pane_body(app)
+        box = reply_box(app, log)
+        if whole_below(box, shown, log):
+            return box
+        lines = scroll_lines(box, max(shown["bottom"], log["top"]), log["bottom"]) if box else -2
+        if lines == 0:
+            return box
+        x, y = center(screen_rect(window_frame(app), log))
+        real_scroll(app, x, y, lines, "scrolling the log to its last message")
+    return None
+
+
+def whole_below(box: dict | None, shown: dict, log: dict) -> bool:
+    return (box is not None and box["top"] >= max(shown["bottom"], log["top"]) - 0.5
+            and box["bottom"] <= log["bottom"] + 0.5)
+
+
+def form_at_width(record: Record, app: App, width: float, height: int) -> None:
+    window = held_still("the window holds still", lambda: window_frame(app))
+    placed_for_pane(app, (round(window["width"] + width - column_widths(app)["content"]), height))
+    open_map(app)
+    widths = held_still("the column holds still", lambda: column_widths(app))
+    shape = held_still("the open map holds still", lambda: map_shape(app))
+    wanted = "graph" if width >= GRAPH_FROM else "list"
+    holds = abs(widths["content"] - width) < 0.5 and shape["form"] == wanted
+    record.check(f"with the column's content box {width:.0f} points wide the map is the {wanted}",
+                 holds, widths if holds else {**widths, **shape})
+
+
+def into_view(app: App, read: Callable[[], dict | None], what: str, tries: int = 30) -> dict | None:
+    for _ in range(tries):
+        if read() is None:
+            return None
+        box = held_still(f"{what} holds still", read)
+        _, log = pane_body(app)
+        lines = scroll_lines(box, log["top"], log["bottom"])
+        if lines == 0:
+            return box
+        x, y = center(screen_rect(window_frame(app), log))
+        real_scroll(app, x, y, lines, what)
+    return None
+
+
+def tab_to(app: App, wanted: Callable[[dict], bool], chord: str = "tab", most: int = 80) -> dict | None:
+    for _ in range(most):
+        now = focus_in(app)
+        if wanted(now):
+            return now
+        real_key(app, chord)
+        wait_quietly(lambda: focus_in(app) != now or None, 1)
+    now = focus_in(app)
+    return now if wanted(now) else None
+
+
+def open_map(app: App) -> None:
+    name = wait_until("the hand-off summary shows", lambda: summary_name(app), 10)
+    if name.endswith("Show map"):
+        press_in_page(app, "button", name)
+        wait_until("the map opens", lambda: (summary_name(app) or "").endswith("Hide map"), 5)
+
+
+def toggles(record: Record, app: App, how: str, act: Callable[[], None], keeps_focus: bool) -> None:
+    before = summary_name(app) or ""
+    folding = before.endswith("Hide map")
+    act()
+    after = wait_quietly(lambda: now if (now := summary_name(app) or "").endswith(flipped(before)) else None, 5)
+
+    def nodes() -> list[int]:
+        return [count(app, "button", name) for name in (LEAD, *COLLEAGUES)]
+
+    shown = wait_quietly(lambda: nodes() == [0 if folding else 1] * (1 + len(COLLEAGUES)) or None, 5)
+    focus = focus_in(app)
+    kept = not keeps_focus or (focus.get("role") == "button" and str(focus.get("name", "")).startswith("Hand-off"))
+    passed = after is not None and shown is not None and kept
+    record.check(f"{how} {'folds' if folding else 'unfolds'} the settled map, "
+                 f"{'hiding' if folding else 'showing'} every node" + (" and keeps focus on the summary" if keeps_focus else ""),
+                 passed, None if passed else {"before": before, "after": summary_name(app), "nodes": nodes(), "focus": focus})
+
+
+def map_shape(app: App) -> dict:
+    lead = shown_box(app, "button", LEAD)
+    branches = [box for box in (shown_box(app, "button", name) for name in COLLEAGUES) if box]
+    return {"form": map_form(lead, branches) if lead else None, "lead": lead, "branches": branches}
+
+
+def scenario_taskmap(record: Record, scratch: Scratch) -> None:
+    with AtWindow(record, scratch, "reading the task map", model=Held) as at:
+        assert at.app and at.app.client and at.host and isinstance(at.stand_in, Held)
+        app, host, held, client = at.app, at.host, at.stand_in, at.app.client
+        open_agent(app, host, LEAD)
+        placed_for_pane(app, DEFAULT)
+        host.send(LEAD, f"{Held.MAP}: compare the two lease offers")
+        wait_until("the task map is in flight", lambda: (summary_name(app) or "").startswith("Task map"), 30)
+        name = summary_name(app) or ""
+        if name.endswith("Show map"):
+            press_in_page(app, "button", name)
+            wait_until("the map in flight opens", lambda: (summary_name(app) or "").endswith("Hide map"), 5)
+        tabs, log, shown = held_still("the pinned map holds still", lambda: pinned_map(app))
+        record.check("Accessibility finds the one map in flight", shown is not None, stop=True)
+        assert shown
+        share = map_share(tabs, shown, log)
+        record.observe("the share of the pane body the map in flight takes", round(share, 3))
+        record.check(f"at {DEFAULT[0]} by {DEFAULT[1]} the map in flight takes at most {MAP_SHARE:.0%} of the pane body, "
+                     "from the tab row's bottom to the viewport's bottom, composer included",
+                     share <= MAP_SHARE, None if share <= MAP_SHARE else {"tabs": tabs, "map": shown, "log": log})
+        record.check("the map in flight ends above the log", log["top"] >= shown["bottom"] - 0.5,
+                     None if log["top"] >= shown["bottom"] - 0.5 else {"map": shown, "log": log})
+        wait_until("the lead's reply is in the conversation", lambda: host.said(LEAD, Held.ASKED), 30)
+        reply = scroll_to_reply(app, shown)
+        record.check("with the map pinned, real scrolling shows the log's last message whole, below the map",
+                     whole_below(reply, shown, log), None if whole_below(reply, shown, log) else
+                     {"message": reply, "map": shown, "log": log})
+        held.release.set()
+        wait_until("the hand-off settles", lambda: (summary_name(app) or "").startswith("Hand-off"), 60)
+        open_map(app)
+        placed(app, [*app.placement[1], *held_still("the settled map holds still", lambda: settled_points(app))])
+        for _ in range(2):
+            box = into_view(app, lambda: shown_box(app, "button", summary_name(app) or ""), "scrolling to the summary")
+            record.check("the hand-off summary can be scrolled into view", box is not None, stop=True)
+            assert box
+            toggles(record, app, "a real click on the summary",
+                    lambda: real_click(app, *center(screen_rect(window_frame(app), box)), "clicking the summary"), False)
+
+        def on_summary(focus: dict) -> bool:
+            return focus.get("role") == "button" and str(focus.get("name", "")).startswith("Hand-off")
+
+        record.check("Tab reaches the hand-off summary", tab_to(app, on_summary) is not None, focus_in(app), stop=True)
+        for _ in range(2):
+            toggles(record, app, "Return on the summary", lambda: real_key(app, "return"), True)
+        open_map(app)
+        shape = held_still("the open map holds still", lambda: map_shape(app))
+        widths = column_widths(app)
+        record.observe(f"at {DEFAULT[0]} by {DEFAULT[1]} the column is this many points wide", widths)
+        graph = shape["form"] == "graph" and widths["content"] >= GRAPH_FROM
+        record.check(f"at {DEFAULT[0]} by {DEFAULT[1]} the map is a graph, the colleagues beside the brief, "
+                     f"in a column whose content box is at least {GRAPH_FROM} points wide", graph,
+                     widths if graph else {**widths, **shape})
+        for name in (LEAD, *COLLEAGUES):
+            box = into_view(app, lambda: shown_box(app, "button", name), f"scrolling to {name}")
+            record.check(f"in the graph scrolling brings {name}'s node into view", box is not None,
+                         None if box else {"shown": count(app, "button", name)})
+        if not on_summary(focus_in(app)):
+            tab_to(app, on_summary)
+        seen: list[str] = []
+
+        def reached(focus: dict) -> bool:
+            seen.append(str(focus.get("name")))
+            return all(name in seen for name in (LEAD, *COLLEAGUES))
+
+        record.check(f"Tab from the summary reaches {LEAD}, {COLLEAGUES[0]} and {COLLEAGUES[1]} by name",
+                     tab_to(app, reached, most=12) is not None, {"focus order": seen})
+        back = tab_to(app, lambda focus: (focus.get("role"), focus.get("name")) == ("button", COLLEAGUES[0]),
+                      "shift+tab", 8)
+        record.check(f"Shift Tab comes back to {COLLEAGUES[0]}", back is not None, focus_in(app), stop=True)
+        real_key(app, "return")
+        wanted = host.agent_id(COLLEAGUES[0])
+        opened = wait_quietly(lambda: client.page("main", do="view")["selected"] == wanted or None, 5)
+        record.check(f"Return on {COLLEAGUES[0]} opens {COLLEAGUES[0]}'s conversation", opened is not None,
+                     None if opened else client.page("main", do="view"))
+        open_agent(app, host, LEAD)
+        form_at_width(record, app, GRAPH_FROM, DEFAULT[1])
+        form_at_width(record, app, GRAPH_FROM - 1, DEFAULT[1])
+        placed_for_pane(app, COMPACT)
+        open_map(app)
+        shape = held_still("the open map holds still", lambda: map_shape(app))
+        widths = column_widths(app)
+        record.observe(f"at {COMPACT[0]} by {COMPACT[1]} the column is this many points wide", widths)
+        listed = shape["form"] == "list" and widths["content"] < GRAPH_FROM
+        record.check(f"at {COMPACT[0]} by {COMPACT[1]} the map is the stacked list, the colleagues below the brief, "
+                     f"in a column whose content box is under {GRAPH_FROM} points wide", listed,
+                     widths if listed else {**widths, **shape})
+        for name in (LEAD, *COLLEAGUES):
+            box = into_view(app, lambda: shown_box(app, "button", name), f"scrolling to {name}")
+            record.check(f"at {COMPACT[0]} by {COMPACT[1]} scrolling brings {name}'s row into view", box is not None,
+                         None if box else {"shown": count(app, "button", name)})
+        box = into_view(app, lambda: shown_box(app, "button", summary_name(app) or ""), "scrolling to the summary")
+        record.check("in the list the hand-off summary can be scrolled into view", box is not None, stop=True)
+        if not on_summary(focus_in(app)):
+            tab_to(app, on_summary)
+        seen.clear()
+        record.check(f"in the list Tab from the summary reaches {LEAD}, {COLLEAGUES[0]} and {COLLEAGUES[1]} by name",
+                     tab_to(app, reached, most=12) is not None, {"focus order": seen})
 
 
 SCENARIOS: dict[str, Callable[[Record, Scratch], None]] = {
@@ -3098,6 +3425,7 @@ SCENARIOS: dict[str, Callable[[Record, Scratch], None]] = {
     "lights": scenario_lights,
     "dragstrips": scenario_dragstrips,
     "doubleclick": scenario_doubleclick,
+    "taskmap": scenario_taskmap,
 }
 
 SUMMARIES: dict[str, str] = {
@@ -3134,6 +3462,7 @@ SUMMARIES: dict[str, str] = {
     "lights": "Screen: at 1280 by 820, at 900 by 600 and on the first run, no window light overlaps a control or heading in the top band, and a real click on each control there lands on it and leaves the window where it was.",
     "dragstrips": "Screen: at 1280 by 820, at 900 by 600 and on the first run, a real drag from an empty point in each drag strip moves the window by the drag, and one that starts on a button or the agent's name does not.",
     "doubleclick": "Screen: a real double-click on an empty point of the window's head zooms, minimizes or leaves the window as this Mac's title bar setting says, read and never written.",
+    "taskmap": "Screen: a hand-off held in flight pins a map that takes at most 30% of the pane body; settled, real clicks and Return fold and unfold it, Tab reaches each node and Return opens Researcher; at 900 by 600 it is the stacked list and every colleague scrolls into view.",
 }
 
 

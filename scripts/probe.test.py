@@ -3,6 +3,7 @@ import json
 import math
 import re
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -1376,7 +1377,7 @@ class ChromeTests(unittest.TestCase):
                          [([("Search", 95, 56)], (60, 40))] * 2 + [([("Search", 95, 44)], (60, 40))])
         self.assertEqual(stepped, [("default", 0, 30, 56), ("compact", 0, 30, 56), ("first run", 0, 30, 44)])
         self.assertEqual([(c.kwargs["folder"], c.kwargs["model"], c.kwargs["seeded"]) for c in probe_windows.call_args_list],
-                         [("default", True, True), ("compact", True, True), ("first-run", False, False)])
+                         [("default", probe.StandIn, True), ("compact", probe.StandIn, True), ("first-run", None, False)])
         self.assertEqual(order[:4], ["open", "open", "stop", "open"])
 
     def test_a_heading_under_a_light_fails_and_is_never_clicked(self):
@@ -1709,6 +1710,233 @@ class DoubleClickTests(unittest.TestCase):
     def test_none_means_the_window_stays_as_it_was(self):
         self.assertTrue(self.clicked("none", "nothing")[0].passed)
         self.assertFalse(self.clicked("none", "zoom")[0].passed)
+
+
+class TaskMapTests(unittest.TestCase):
+    def test_the_last_message_counts_as_shown_only_whole_below_the_map_and_inside_the_log(self):
+        shown, log = {"top": 60, "bottom": 273}, page_box(248, 273, 1032, 395)
+        self.assertTrue(probe.whole_below({"top": 600, "bottom": 620}, shown, log))
+        self.assertFalse(probe.whole_below({"top": 260, "bottom": 280}, shown, log))
+        self.assertFalse(probe.whole_below({"top": 660, "bottom": 680}, shown, log))
+        self.assertFalse(probe.whole_below(None, shown, log))
+
+    def test_the_last_reply_is_the_instance_inside_the_log_even_with_a_snippet_in_the_sidebar(self):
+        log = page_box(248, 273, 1032, 395)
+        reply = {"x": 400, "y": 700, "width": 80, "height": 18}
+        snippet = {"x": 130, "y": 210, "width": 90, "height": 14}
+        with patch.object(probe, "window_frame", return_value=FRAME), \
+             patch.object(probe, "helper", return_value=[snippet, reply]) as helper:
+            self.assertEqual(probe.reply_box(Mock(pid=42), log), {"left": 300, "right": 380, "top": 600, "bottom": 618})
+        self.assertEqual(helper.call_args.args, ("find", "42", "AXStaticText", probe.Held.ASKED))
+        with patch.object(probe, "window_frame", return_value=FRAME), patch.object(probe, "helper", return_value=[snippet]):
+            self.assertIsNone(probe.reply_box(Mock(pid=42), log))
+
+    def test_a_reply_accessibility_does_not_expose_yet_is_scrolled_toward_until_it_shows_whole(self):
+        tabs, log = page_box(260, 23, 90, 32), page_box(248, 273, 1032, 395)
+        reads = iter([None, None, {"left": 300, "right": 380, "top": 600, "bottom": 618}])
+        with patch.object(probe, "pane_body", return_value=(tabs, log)), \
+             patch.object(probe, "reply_box", side_effect=lambda app, log: next(reads)), \
+             patch.object(probe, "window_frame", return_value=FRAME), patch.object(probe, "real_scroll") as scroll:
+            box = probe.scroll_to_reply(Mock(), {"top": 60, "bottom": 273})
+        self.assertEqual(box["top"], 600)
+        self.assertEqual([c.args[3] for c in scroll.call_args_list], [-2, -2])
+
+    def test_the_lead_reply_is_waited_for_in_the_host_transcript(self):
+        scratch = probe.Scratch()
+        self.addCleanup(scratch.close)
+        host = probe.Host(scratch)
+        host.db.parent.mkdir(parents=True)
+        with sqlite3.connect(host.db) as conn:
+            conn.execute("CREATE TABLE agents (id TEXT, name TEXT)")
+            conn.execute("CREATE TABLE messages (from_agent TEXT, to_kind TEXT, parts TEXT)")
+            conn.execute("INSERT INTO agents VALUES ('a1', 'Manager'), ('a2', 'Researcher')")
+            conn.execute("INSERT INTO messages VALUES ('a2', 'human', ?)", (json.dumps([{"text": probe.Held.ASKED}]),))
+        self.assertFalse(host.said("Manager", probe.Held.ASKED))
+        with sqlite3.connect(host.db) as conn:
+            conn.execute("INSERT INTO messages VALUES ('a1', 'agent', ?)", (json.dumps([{"text": probe.Held.ASKED}]),))
+        self.assertFalse(host.said("Manager", probe.Held.ASKED))
+        with sqlite3.connect(host.db) as conn:
+            conn.execute("INSERT INTO messages VALUES ('a1', 'human', ?)", (json.dumps([{"text": probe.Held.ASKED}]),))
+        self.assertTrue(host.said("Manager", probe.Held.ASKED))
+
+    def test_a_row_between_the_tabs_and_the_log_top_is_scrolled_into_the_log(self):
+        tabs, log = page_box(260, 12, 90, 32), page_box(248, 273, 652, 395)
+        rows = iter([page_box(300, 200, 90, 24)] * 2 + [page_box(300, 400, 90, 24)] * 2)
+        with patch.object(probe, "pane_body", return_value=(tabs, log)), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "window_frame", return_value=FRAME), patch.object(probe, "real_scroll") as scroll:
+            self.assertEqual(probe.into_view(Mock(), lambda: next(rows), "scrolling to the reply")["top"], 400)
+        self.assertEqual([c.args[3] for c in scroll.call_args_list], [2])
+
+    def widths(self, viewport, sidebar, log):
+        boxes = {"navigation": {**sidebar, "viewport": {"width": viewport, "height": 820}}, "log": log,
+                 "button": page_box(sidebar["right"] + 12, 23, 90, 32)}
+        app = Mock(client=Mock(page=Mock(side_effect=lambda window, do, role=None, name=None: boxes[role])))
+        return probe.column_widths(app)
+
+    def test_the_content_box_is_where_the_capped_log_is_centered_out_to_the_viewport_edge(self):
+        self.assertEqual(self.widths(987, page_box(0, 0, 247, 820), page_box(249.5, 273, 736, 395)),
+                         {"outer": 740, "content": 739})
+        self.assertEqual(self.widths(988, page_box(0, 0, 247, 820), page_box(250, 273, 736, 395)),
+                         {"outer": 741, "content": 740})
+        self.assertEqual(self.widths(900, page_box(0, 0, 211, 820), page_box(212, 273, 688, 395)),
+                         {"outer": 689, "content": 688})
+
+    def form(self, width, read, form):
+        record = probe.Record("taskmap", 1, [])
+        with patch.object(probe, "window_frame", return_value=FRAME), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "placed_for_pane") as place, patch.object(probe, "open_map"), \
+             patch.object(probe, "column_widths", side_effect=[{"outer": 1033, "content": 1032}, read]), \
+             patch.object(probe, "map_shape", return_value={"form": form}):
+            probe.form_at_width(record, Mock(), width, 820)
+        return record, place.call_args.args[1]
+
+    def test_the_window_is_sized_so_the_content_box_is_exactly_the_width_where_the_form_changes(self):
+        record, size = self.form(740, {"outer": 741, "content": 740}, "graph")
+        self.assertEqual(size, (988, 820))
+        self.assertTrue(record.passed, record.steps)
+        self.assertEqual(record.steps[-1]["detail"], {"outer": 741, "content": 740})
+        record, size = self.form(739, {"outer": 740, "content": 739}, "list")
+        self.assertEqual(size, (987, 820))
+        self.assertTrue(record.passed, record.steps)
+        self.assertEqual(record.steps[-1]["detail"], {"outer": 740, "content": 739})
+        self.assertFalse(self.form(740, {"outer": 740, "content": 739}, "list")[0].passed)
+        self.assertFalse(self.form(740, {"outer": 741, "content": 740}, "list")[0].passed)
+        self.assertFalse(self.form(740, {"outer": 742, "content": 741}, "graph")[0].passed)
+
+    def test_the_share_is_the_map_own_box_over_the_pane_body_from_the_tabs_to_the_viewport_bottom(self):
+        tabs, log = page_box(260, 23, 90, 32), page_box(248, 273, 1032, 395)
+        self.assertAlmostEqual(probe.map_share(tabs, {"top": 60, "bottom": 273}, log), 213 / 765)
+        self.assertLessEqual(probe.map_share(tabs, {"top": 60, "bottom": 273}, log), probe.MAP_SHARE)
+        self.assertGreater(probe.map_share(tabs, {"top": 52, "bottom": 290}, log), probe.MAP_SHARE)
+
+    def test_the_map_box_is_the_one_task_map_region_cut_at_the_viewport(self):
+        log = page_box(248, 260, 1032, 500)
+        for found, wanted in (([{"x": 348, "y": 152, "width": 900, "height": 204}], {"top": 52, "bottom": 256}),
+                              ([{"x": 348, "y": 152, "width": 900, "height": 2000}], {"top": 52, "bottom": 820}),
+                              ([], None),
+                              ([{"x": 348, "y": 152, "width": 900, "height": 204}] * 2, None)):
+            with self.subTest(found=len(found)), patch.object(probe, "window_frame", return_value=FRAME), \
+                 patch.object(probe, "helper", return_value=found) as helper:
+                self.assertEqual(probe.map_box(Mock(pid=42), log), wanted)
+            self.assertEqual(helper.call_args.args, ("find", "42", "AXGroup", "Task map"))
+
+    def test_colleagues_beside_the_lead_are_a_graph_and_below_it_a_list(self):
+        lead = page_box(300, 200, 90, 24)
+        self.assertEqual(probe.map_form(lead, [page_box(620, 180, 100, 24), page_box(620, 260, 90, 24)]), "graph")
+        self.assertEqual(probe.map_form(lead, [page_box(300, 260, 100, 24), page_box(300, 330, 90, 24)]), "list")
+        self.assertIsNone(probe.map_form(lead, [page_box(620, 180, 100, 24), page_box(300, 330, 90, 24)]))
+        self.assertIsNone(probe.map_form(lead, []))
+
+    def test_colleagues_that_do_not_share_a_left_edge_or_start_below_the_root_are_no_form(self):
+        lead = page_box(300, 200, 90, 24)
+        self.assertIsNone(probe.map_form(lead, [page_box(620, 180, 100, 24), page_box(700, 260, 90, 24)]))
+        self.assertIsNone(probe.map_form(lead, [page_box(300, 260, 100, 24), page_box(340, 330, 90, 24)]))
+        self.assertIsNone(probe.map_form(lead, [page_box(620, 240, 100, 24), page_box(620, 300, 90, 24)]))
+
+    def toggled(self, before, after, nodes, focus, keeps_focus):
+        record = probe.Record("taskmap", 1, [])
+        names = iter([before, after, after, after])
+        with patch.object(probe, "summary_name", side_effect=lambda app: next(names)), \
+             patch.object(probe, "count", side_effect=lambda app, role, name: nodes[name]), \
+             patch.object(probe, "focus_in", return_value=focus), \
+             patch.object(probe, "wait_quietly", side_effect=lambda check, _: check() or None):
+            probe.toggles(record, Mock(), "Return on the summary", lambda: None, keeps_focus)
+        return record
+
+    def test_a_fold_that_leaves_a_node_shown_or_an_unfold_that_brings_one_back_missing_fails(self):
+        hidden = {"Manager": 0, "Researcher": 0, "Critic": 0}
+        shown = {"Manager": 1, "Researcher": 1, "Critic": 1}
+        summary = {"role": "button", "name": "Hand-off complete"}
+        hide, show = "Hand-off completeHide map", "Hand-off completeShow map"
+        self.assertTrue(self.toggled(hide, show, hidden, summary, True).passed)
+        self.assertTrue(self.toggled(show, hide, shown, summary, True).passed)
+        self.assertFalse(self.toggled(hide, show, {**hidden, "Critic": 1}, summary, True).passed)
+        self.assertFalse(self.toggled(show, hide, {**shown, "Researcher": 0}, summary, True).passed)
+
+    def test_return_that_moves_focus_off_the_summary_fails_and_a_click_need_not_keep_it(self):
+        hidden = {"Manager": 0, "Researcher": 0, "Critic": 0}
+        hide, show = "Hand-off completeHide map", "Hand-off completeShow map"
+        send = {"role": "button", "name": "Send"}
+        record = self.toggled(hide, show, hidden, send, True)
+        self.assertFalse(record.passed)
+        self.assertEqual(record.steps[-1]["detail"]["focus"], send)
+        self.assertTrue(self.toggled(hide, show, hidden, send, False).passed)
+
+    def test_scrolling_heads_toward_a_row_until_it_is_inside_the_body(self):
+        self.assertEqual(probe.scroll_lines(page_box(0, 700, 10, 30), 56, 560), -2)
+        self.assertEqual(probe.scroll_lines(page_box(0, 20, 10, 30), 56, 560), 2)
+        self.assertEqual(probe.scroll_lines(page_box(0, 300, 10, 30), 56, 560), 0)
+
+    def test_the_window_is_placed_to_keep_the_tab_row_and_the_log_from_top_to_bottom_clear(self):
+        tabs, log = page_box(260, 12, 90, 32), page_box(248, 180, 652, 380)
+        self.assertEqual(probe.pane_points(tabs, log), [("the Conversation tab", 305.0, 28.0),
+                                                        ("the top of the pane body", 574.0, 52),
+                                                        ("the middle of the log", 574.0, 370.0),
+                                                        ("the bottom of the log", 574.0, 552)])
+        with patch.object(probe, "sized") as sized, patch.object(probe, "pane_body", return_value=(tabs, log)), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "placed", return_value=FRAME) as place:
+            self.assertEqual(probe.placed_for_pane(Mock(), probe.COMPACT), FRAME)
+        self.assertEqual(sized.call_args.args[1], probe.COMPACT)
+        self.assertEqual(place.call_args.args[1], probe.pane_points(tabs, log))
+
+    def test_the_settled_summary_and_every_node_shown_are_kept_clear_after_the_hand_off_settles(self):
+        boxes = {"Hand-off completelease2 of 2 answeredHide map": page_box(260, 400, 600, 40),
+                 "Manager": page_box(300, 460, 90, 24), "Researcher": page_box(620, 460, 100, 24)}
+        app = Mock(client=Mock(page=Mock(side_effect=lambda window, do, role=None, name=None: (
+            {"names": list(boxes), "count": int(name in boxes)} if do == "find" else boxes[name]))))
+        self.assertEqual(probe.settled_points(app), [("the hand-off summary", 560.0, 420.0),
+                                                     ("Manager's node", 345.0, 472.0),
+                                                     ("Researcher's node", 670.0, 472.0)])
+
+    def test_the_summary_flips_between_show_and_hide(self):
+        self.assertEqual(probe.flipped("Hand-off completelease2 of 2 answeredHide map"), "Show map")
+        self.assertEqual(probe.flipped("Hand-off completelease2 of 2 answeredShow map"), "Hide map")
+
+    def test_the_lead_hands_off_to_both_colleagues_whose_replies_wait_for_release(self):
+        scratch = probe.Scratch()
+        self.addCleanup(scratch.close)
+        held = probe.Held(scratch)
+        lead = [{"role": "system", "content": "You are Manager."}, {"role": "user", "content": "PROBE-MAP: go"}]
+        call = held.answer(lead)[0]["choices"][0]["delta"]["tool_calls"][0]["function"]
+        self.assertEqual((call["name"], json.loads(call["arguments"])["to"]), ("send_message", ["Researcher", "Critic"]))
+        self.assertEqual(held.answer(lead + [{"role": "tool", "content": "sent"}])[0]["choices"][0]["delta"]["content"],
+                         "Asked them.")
+        reply = []
+        colleague = threading.Thread(target=lambda: reply.append(held.answer(
+            [{"role": "system", "content": "You are Researcher."}, {"role": "user", "content": "terms"}])))
+        colleague.start()
+        colleague.join(0.2)
+        self.assertEqual(reply, [])
+        held.release.set()
+        colleague.join(2)
+        self.assertEqual(reply[0][0]["choices"][0]["delta"]["content"], probe.Held.DONE)
+
+    def test_tab_stops_once_focus_is_where_it_was_wanted_and_gives_up_after_its_bound(self):
+        order = iter([{"name": "Send"}, {"name": "Hand-off"}])
+        with patch.object(probe, "focus_in", side_effect=lambda app: next(order)), \
+             patch.object(probe, "real_key") as key, patch.object(probe, "wait_quietly"):
+            self.assertEqual(probe.tab_to(Mock(), lambda f: f["name"] == "Hand-off"), {"name": "Hand-off"})
+        self.assertEqual(key.call_count, 1)
+        with patch.object(probe, "focus_in", return_value={"name": "Send"}), \
+             patch.object(probe, "real_key") as key, patch.object(probe, "wait_quietly"):
+            self.assertIsNone(probe.tab_to(Mock(), lambda f: False, most=5))
+        self.assertEqual(key.call_count, 5)
+
+    def test_a_row_below_the_body_is_scrolled_to_and_a_hidden_one_is_not_reachable(self):
+        tabs, log = page_box(260, 12, 90, 32), page_box(248, 180, 652, 380)
+        rows = [page_box(300, 700, 90, 24)] * 2 + [page_box(300, 400, 90, 24)] * 2
+        reads = iter(rows)
+        with patch.object(probe, "pane_body", return_value=(tabs, log)), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "window_frame", return_value=FRAME), patch.object(probe, "real_scroll") as scroll:
+            self.assertEqual(probe.into_view(Mock(), lambda: next(reads), "scrolling to Critic"), rows[-1])
+            self.assertEqual([c.args[1:4] for c in scroll.call_args_list], [(674.0, 470.0, -2)])
+            scroll.reset_mock()
+            self.assertIsNone(probe.into_view(Mock(), lambda: None, "scrolling to Critic"))
+            scroll.assert_not_called()
 
 
 class TrayTests(unittest.TestCase):
