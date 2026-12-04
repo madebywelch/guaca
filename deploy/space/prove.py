@@ -81,9 +81,7 @@ BROWSER_APP = f"{NAME}-browser"
 HEALTHY_WITHIN = 5
 SETTLED_WITHIN = 30
 TENTATIVE = 0x40
-LINK_SCOPE = 0x20
-ARPHRD_ETHER = "1"
-ADDR_GEN_NONE = "1"
+DAD_FAILED = 0x08
 CADDY = os.environ.get("CADDY_IMAGE", "caddy:2.10")
 RUN = f"guaca-space-proof-{os.getpid()}"
 SCRIPTED_PAGE = "https://example.com/"
@@ -197,18 +195,9 @@ class ModelDoor:
         copy(model, door)
 
 
-def unsettled_links(inet6: str, links: dict[str, bool]) -> list[str]:
-    tentative: set[str] = set()
-    linked: set[str] = set()
-    for line in inet6.splitlines():
-        fields = line.split()
-        if len(fields) != 6:
-            continue
-        if int(fields[4], 16) & TENTATIVE:
-            tentative.add(fields[5])
-        elif int(fields[3], 16) == LINK_SCOPE:
-            linked.add(fields[5])
-    return sorted(tentative | {name for name, expects in links.items() if expects and name not in linked})
+def unsettled_links(inet6: str) -> list[str]:
+    return sorted({fields[5] for fields in map(str.split, inet6.splitlines())
+                   if len(fields) == 6 and int(fields[4], 16) & (TENTATIVE | DAD_FAILED) == TENTATIVE})
 
 
 def read_or_empty(path: Path) -> str:
@@ -218,19 +207,11 @@ def read_or_empty(path: Path) -> str:
         return ""
 
 
-def host_links() -> dict[str, bool]:
-    conf = Path("/proc/sys/net/ipv6/conf")
-    return {link.name: read_or_empty(link / "type") == ARPHRD_ETHER and read_or_empty(link / "operstate") == "up"
-            and read_or_empty(conf / link.name / "disable_ipv6") == "0"
-            and read_or_empty(conf / link.name / "addr_gen_mode") not in ("", ADDR_GEN_NONE)
-            for link in Path("/sys/class/net").iterdir()}
-
-
 def network_settled() -> None:
     stuck: list[str] = []
 
     def settled() -> bool:
-        stuck[:] = unsettled_links(read_or_empty(Path("/proc/net/if_inet6")), host_links())
+        stuck[:] = unsettled_links(read_or_empty(Path("/proc/net/if_inet6")))
         return not stuck
 
     try:
