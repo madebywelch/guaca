@@ -1589,6 +1589,128 @@ class DragStripTests(unittest.TestCase):
         self.assertEqual((window["x"], window["y"]), (100, 100))
 
 
+class DoubleClickTests(unittest.TestCase):
+    def test_each_known_setting_names_what_to_expect_and_others_are_not_guessed(self):
+        self.assertEqual(probe.double_click_expectation(None, None), "zoom")
+        self.assertEqual(probe.double_click_expectation("Maximize", None), "zoom")
+        self.assertEqual(probe.double_click_expectation("Minimize", None), "minimize")
+        self.assertEqual(probe.double_click_expectation("None", "1"), "none")
+        self.assertEqual(probe.double_click_expectation("Maximize", "1"), "zoom")
+        self.assertIsNone(probe.double_click_expectation("Fill", None))
+        self.assertIsNone(probe.double_click_expectation("Fill", "0"))
+
+    def test_the_older_key_decides_only_while_the_newer_one_is_unset(self):
+        for legacy, expected in (("0", "zoom"), ("false", "zoom"), ("NO", "zoom"), ("1", "minimize"),
+                                 ("true", "minimize"), ("YES", "minimize"), ("2", None), ("sometimes", None)):
+            with self.subTest(legacy=legacy):
+                self.assertEqual(probe.double_click_expectation(None, legacy), expected)
+
+    def test_an_unknown_setting_is_reported_and_nothing_is_launched(self):
+        record = probe.Record("doubleclick", 1, [])
+        answers = {"AppleActionOnDoubleClick": subprocess.CompletedProcess([], 0, "Fill\n", ""),
+                   "AppleMiniaturizeOnDoubleClick": subprocess.CompletedProcess([], 1, "", "does not exist")}
+        with patch.object(probe, "run", side_effect=lambda args: answers[args[-1]]) as run, \
+             patch.object(probe, "AtWindow") as at:
+            with self.assertRaises(probe.Failed):
+                probe.scenario_doubleclick(record, None)
+        at.assert_not_called()
+        self.assertTrue(all(call.args[0][:3] == ["defaults", "read", "-g"] for call in run.call_args_list))
+        self.assertEqual(record.steps[-1]["detail"], {"AppleActionOnDoubleClick": "Fill",
+                                                      "AppleMiniaturizeOnDoubleClick": None})
+
+    shift = 0
+
+    def clicked(self, expected, does, at=None):
+        record = probe.Record("doubleclick", 1, [])
+        window = dict(FRAME, **(at or {}))
+        zoomed = {"x": 0, "y": 25, "width": 1920, "height": 990}
+        clicks = []
+
+        def click(app, x, y, what, count=1):
+            clicks.append((x - window["x"], y - window["y"], count))
+            if does == "zoom":
+                window.update(FRAME if window["width"] == 1920 else zoomed)
+            elif does == "zoom once" and len(clicks) == 1:
+                window.update(zoomed)
+            elif does == "minimize":
+                window["minimized"] = True
+
+        def helper(*args):
+            if args[0] == "unminimize":
+                window["minimized"] = False
+            return dict(window)
+
+        def clear(app, x, y, what):
+            window.update(x=window["x"] + self.shift, y=window["y"])
+            return x + self.shift, y
+
+        with patch.object(probe, "helper", side_effect=helper), patch.object(probe, "real_click", side_effect=click), \
+             patch.object(probe, "cleared", side_effect=clear), \
+             patch.object(probe, "held_still", side_effect=lambda what, read: read()), \
+             patch.object(probe, "holds_for", side_effect=lambda what, check, seconds: bool(check())), \
+             patch.object(probe, "wait_quietly", side_effect=lambda check, seconds: check() or None):
+            try:
+                probe.double_click_at(record, Mock(pid=42), (120, 28), expected)
+            except probe.Failed:
+                pass
+        return record, window, clicks
+
+    def test_zoom_is_seen_and_a_second_double_click_at_the_same_point_puts_it_back(self):
+        record, window, clicks = self.clicked("zoom", "zoom")
+        self.assertTrue(record.passed, record.steps)
+        self.assertEqual(clicks, [(120, 28, 2), (120, 28, 2)])
+        self.assertFalse(probe.moved(FRAME, window))
+
+    def test_a_zoom_that_does_not_come_back_or_never_happens_fails(self):
+        self.assertFalse(self.clicked("zoom", "zoom once")[0].passed)
+        record, _, clicks = self.clicked("zoom", "nothing")
+        self.assertFalse(record.passed)
+        self.assertEqual(len(clicks), 1)
+
+    def test_minimize_is_seen_and_undone_through_accessibility(self):
+        record, window, _ = self.clicked("minimize", "minimize")
+        self.assertTrue(record.passed, record.steps)
+        self.assertFalse(window["minimized"])
+        self.assertFalse(self.clicked("minimize", "zoom")[0].passed)
+
+    def test_a_head_point_that_moves_the_window_first_is_judged_from_where_the_window_went(self):
+        self.shift = 400
+        self.assertTrue(self.clicked("none", "nothing")[0].passed)
+        record, _, clicks = self.clicked("zoom", "zoom once")
+        self.assertEqual(clicks[0], (120, 28, 2))
+
+    def test_a_double_click_waits_for_a_window_that_was_given_a_model(self):
+        answers = {"AppleActionOnDoubleClick": subprocess.CompletedProcess([], 1, "", ""),
+                   "AppleMiniaturizeOnDoubleClick": subprocess.CompletedProcess([], 0, "0\n", "")}
+        with patch.object(probe, "run", side_effect=lambda args: answers[args[-1]]), \
+             patch.object(probe, "AtWindow", side_effect=probe.Failed("stop")) as at:
+            with self.assertRaises(probe.Failed):
+                probe.scenario_doubleclick(probe.Record("doubleclick", 1, []), None)
+        self.assertTrue(at.call_args.kwargs["model"])
+
+    def test_the_point_is_taken_from_where_the_window_is_when_the_double_click_starts(self):
+        record, _, clicks = self.clicked("none", "nothing", at={"x": 500, "y": 300})
+        self.assertTrue(record.passed, record.steps)
+        self.assertEqual(clicks, [(120, 28, 2)])
+
+    def test_the_failed_run_sidebar_head_still_offers_the_gap_between_the_lights_and_its_buttons(self):
+        blocked = [(1234, 1264), (207, 239), (414.8, 524.2), (171, 203), (528.2, 576.4), (135, 167), (320, 402.8),
+                   (414.8, 576.4), (135, 239), (8, 24), (31, 47), (54, 70)]
+        self.assertEqual(probe.empty_points((0, 247), 28, blocked), [(80, 28), (104, 28)])
+
+    def test_the_sidebar_split_is_read_once_it_holds_still(self):
+        splits = iter([247, 300, 300])
+        page = Mock(side_effect=lambda window, do, **call: {"right": next(splits)})
+        with patch.object(probe, "band_boxes", return_value=([], [])), patch.object(probe, "wait_until",
+                 side_effect=lambda what, check, seconds: next(v for v in iter(check, object()) if v)):
+            spans, _, _, _ = probe.strip_spans(Mock(client=Mock(page=page)), Mock(), dict(FRAME), 56)
+        self.assertEqual(spans["sidebar head"], (0, 300))
+
+    def test_none_means_the_window_stays_as_it_was(self):
+        self.assertTrue(self.clicked("none", "nothing")[0].passed)
+        self.assertFalse(self.clicked("none", "zoom")[0].passed)
+
+
 class TrayTests(unittest.TestCase):
     WAITING = {"amber": 47, "sides": 40, "outlined": 38, "eye": 4,
                "help": "Guaca · Researcher is waiting on you · 120 tokens this session", "title": "1"}

@@ -2941,12 +2941,22 @@ def drag_from(app: App, inside: tuple[float, float], what: str) -> dict:
     return {"at": list(start), "before": before, "after": after, "moved": posted.get("moved"), "short": posted.get("short")}
 
 
-def dragstrips_at(record: Record, app: App, host: Host | None, tag: str, frame: dict, band: float) -> None:
+def strip_spans(app: App, host: Host | None, frame: dict, band: float) -> tuple[dict, list, list[dict], list[str]]:
     assert app.client
-    boxes, unmeasured = held_still("the top band holds still", lambda: band_boxes(app, band, STRIP_ROLES))
-    blocked = blocked_columns(boxes, frame["lights"], frame, band)
-    split = app.client.page("main", do="box", role="navigation", name="Agent conversations")["right"] if host else 0
-    for name, span in strips(host is not None, frame["width"], split).items():
+    client = app.client
+
+    def read() -> tuple[list[dict], list[str], float]:
+        boxes, unmeasured = band_boxes(app, band, STRIP_ROLES)
+        return boxes, unmeasured, client.page("main", do="box", role="navigation", name="Agent conversations")["right"] if host else 0
+
+    boxes, unmeasured, split = held_still("the top band and the sidebar hold still", read)
+    return (strips(host is not None, frame["width"], split), blocked_columns(boxes, frame["lights"], frame, band),
+            boxes, unmeasured)
+
+
+def dragstrips_at(record: Record, app: App, host: Host | None, tag: str, frame: dict, band: float) -> None:
+    spans, blocked, boxes, unmeasured = strip_spans(app, host, frame, band)
+    for name, span in spans.items():
         found, rejected = empty_in(app, frame, empty_points(span, band / 2, blocked))
         record.check(f"{tag}: the {name} has an empty point to drag from", found,
                      None if found else {"span": span, "blocked": blocked, "rejected": rejected, "unmeasured": unmeasured})
@@ -2972,11 +2982,8 @@ def dragstrips_at(record: Record, app: App, host: Host | None, tag: str, frame: 
 
 
 def strip_points(app: App, host: Host | None, frame: dict, band: float) -> list[tuple[str, float, float]]:
-    assert app.client
-    boxes, _ = held_still("the top band holds still", lambda: band_boxes(app, band, STRIP_ROLES))
-    blocked = blocked_columns(boxes, frame["lights"], frame, band)
-    split = app.client.page("main", do="box", role="navigation", name="Agent conversations")["right"] if host else 0
-    return ([(f"the {name} at {x:.0f}", x, y) for name, span in strips(host is not None, frame["width"], split).items()
+    spans, blocked, boxes, _ = strip_spans(app, host, frame, band)
+    return ([(f"the {name} at {x:.0f}", x, y) for name, span in spans.items()
              for x, y in empty_points(span, band / 2, blocked)]
             + [(box["name"], (box["left"] + box["right"]) / 2, (box["top"] + box["bottom"]) / 2)
                for box in boxes if box["role"] in ("button", "heading")])
@@ -2985,6 +2992,76 @@ def strip_points(app: App, host: Host | None, frame: dict, band: float) -> list[
 def scenario_dragstrips(record: Record, scratch: Scratch) -> None:
     across_chrome(record, scratch, "dragging the window by its strips", DRAG, strip_points,
                   lambda app, host, tag, frame, band: dragstrips_at(record, app, host, tag, frame, band))
+
+
+DOUBLE_CLICK = {"Maximize": "zoom", "Minimize": "minimize", "None": "none"}
+LEGACY = {"1": "minimize", "true": "minimize", "yes": "minimize", "0": "zoom", "false": "zoom", "no": "zoom"}
+
+
+def double_click_expectation(action: str | None, legacy: str | None) -> str | None:
+    if action is not None:
+        return DOUBLE_CLICK.get(action)
+    return "zoom" if legacy is None else LEGACY.get(legacy.lower())
+
+
+def global_default(name: str) -> str | None:
+    read = run(["defaults", "read", "-g", name])
+    return read.stdout.strip() if read.returncode == 0 else None
+
+
+def double_click_at(record: Record, app: App, point: tuple[float, float], expected: str) -> None:
+    now = window_frame(app)
+    x, y = cleared(app, now["x"] + point[0], now["y"] + point[1], "double-clicking the window's head")
+    start = window_frame(app)
+    real_click(app, x, y, "double-clicking the window's head", count=2)
+    if expected == "minimize":
+        gone = wait_quietly(lambda: window_frame(app)["minimized"] or None, 3)
+        record.check("a double-click on an empty point of the head minimizes the window", gone is not None,
+                     None if gone else window_frame(app))
+        if gone:
+            helper("unminimize", str(app.pid))
+            wait_until("the window comes back", lambda: not window_frame(app)["minimized"], 5)
+        return
+    if expected == "none":
+        still = holds_for("the window stays as it was", lambda: not moved(start, window_frame(app)), 1.5)
+        record.check("a double-click on an empty point of the head leaves the window as it was", still,
+                     None if still else {"before": start, "after": window_frame(app)})
+        return
+    zoomed = wait_quietly(lambda: now if moved(start, now := window_frame(app)) and not now["minimized"] else None, 3)
+    record.check("a double-click on an empty point of the head zooms the window", zoomed is not None,
+                 None if zoomed else {"before": start, "after": window_frame(app)}, stop=True)
+    zoomed = held_still("the zoomed window holds still", lambda: window_frame(app))
+    again = (zoomed["x"] + point[0], zoomed["y"] + point[1])
+    real_click(app, *again, "double-clicking the zoomed window's head", count=2)
+    back = wait_quietly(lambda: True if not moved(start, window_frame(app)) else None, 3)
+    record.check("a second double-click at the same point of the head puts the window back", back is not None,
+                 None if back else {"before": start, "zoomed": zoomed, "at": list(again), "after": window_frame(app)})
+
+
+def scenario_doubleclick(record: Record, scratch: Scratch) -> None:
+    action, legacy = global_default("AppleActionOnDoubleClick"), global_default("AppleMiniaturizeOnDoubleClick")
+    expected = double_click_expectation(action, legacy)
+    setting = {"AppleActionOnDoubleClick": action, "AppleMiniaturizeOnDoubleClick": legacy}
+    record.observe("what a double-click on a title bar does on this Mac", {**setting, "expected": expected})
+    record.check("the double-click setting is one the probe knows how to check", expected is not None,
+                 None if expected else setting, stop=True)
+    assert expected
+    with AtWindow(record, scratch, "double-clicking the window's head", model=True) as at:
+        assert at.app and at.host
+        app = at.app
+        frame = sized(app, DEFAULT)
+        open_agent(app, at.host, LEAD)
+        spans, blocked, _, unmeasured = strip_spans(app, at.host, frame, HEAD)
+        frame = placed(app, [(f"the sidebar head at {x:.0f}", x, y)
+                             for x, y in empty_points(spans["sidebar head"], HEAD / 2, blocked)])
+        found, rejected = empty_in(app, frame, empty_points(spans["sidebar head"], HEAD / 2, blocked))
+        record.check("the sidebar head has an empty point to double-click", found, None if found else
+                     {"span": spans["sidebar head"], "blocked": blocked, "rejected": rejected, "unmeasured": unmeasured},
+                     stop=True)
+        try:
+            double_click_at(record, app, found[0], expected)
+        finally:
+            restore_frame(app, frame)
 
 
 SCENARIOS: dict[str, Callable[[Record, Scratch], None]] = {
@@ -3020,6 +3097,7 @@ SCENARIOS: dict[str, Callable[[Record, Scratch], None]] = {
     "trayquestion": scenario_trayquestion,
     "lights": scenario_lights,
     "dragstrips": scenario_dragstrips,
+    "doubleclick": scenario_doubleclick,
 }
 
 SUMMARIES: dict[str, str] = {
@@ -3055,6 +3133,7 @@ SUMMARIES: dict[str, str] = {
     "nokey": "Screen: without a key at 900 by 700, light and dark, with either scroll bars, every Settings section shows without scrolling and the no-key banner sits in the content column.",
     "lights": "Screen: at 1280 by 820, at 900 by 600 and on the first run, no window light overlaps a control or heading in the top band, and a real click on each control there lands on it and leaves the window where it was.",
     "dragstrips": "Screen: at 1280 by 820, at 900 by 600 and on the first run, a real drag from an empty point in each drag strip moves the window by the drag, and one that starts on a button or the agent's name does not.",
+    "doubleclick": "Screen: a real double-click on an empty point of the window's head zooms, minimizes or leaves the window as this Mac's title bar setting says, read and never written.",
 }
 
 
