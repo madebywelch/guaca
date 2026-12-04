@@ -79,6 +79,11 @@ STAND_IN = "ghcr.io/madebywelch/guaca/guacad@sha256:" + "0" * 64
 BROWSER_STAND_IN = "registry.fly.io/space-proof-browser@sha256:" + "0" * 64
 BROWSER_APP = f"{NAME}-browser"
 HEALTHY_WITHIN = 5
+SETTLED_WITHIN = 30
+TENTATIVE = 0x40
+LINK_SCOPE = 0x20
+ARPHRD_ETHER = "1"
+ADDR_GEN_NONE = "1"
 CADDY = os.environ.get("CADDY_IMAGE", "caddy:2.10")
 RUN = f"guaca-space-proof-{os.getpid()}"
 SCRIPTED_PAGE = "https://example.com/"
@@ -192,6 +197,49 @@ class ModelDoor:
         copy(model, door)
 
 
+def unsettled_links(inet6: str, links: dict[str, bool]) -> list[str]:
+    tentative: set[str] = set()
+    linked: set[str] = set()
+    for line in inet6.splitlines():
+        fields = line.split()
+        if len(fields) != 6:
+            continue
+        if int(fields[4], 16) & TENTATIVE:
+            tentative.add(fields[5])
+        elif int(fields[3], 16) == LINK_SCOPE:
+            linked.add(fields[5])
+    return sorted(tentative | {name for name, expects in links.items() if expects and name not in linked})
+
+
+def read_or_empty(path: Path) -> str:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def host_links() -> dict[str, bool]:
+    conf = Path("/proc/sys/net/ipv6/conf")
+    return {link.name: read_or_empty(link / "type") == ARPHRD_ETHER and read_or_empty(link / "operstate") == "up"
+            and read_or_empty(conf / link.name / "disable_ipv6") == "0"
+            and read_or_empty(conf / link.name / "addr_gen_mode") not in ("", ADDR_GEN_NONE)
+            for link in Path("/sys/class/net").iterdir()}
+
+
+def network_settled() -> None:
+    stuck: list[str] = []
+
+    def settled() -> bool:
+        stuck[:] = unsettled_links(read_or_empty(Path("/proc/net/if_inet6")), host_links())
+        return not stuck
+
+    try:
+        until("the host's network interfaces finish configuring, so no address change reaches an open page",
+              settled, SETTLED_WITHIN, every=0.05)
+    except Failed as error:
+        raise Failed(f"{error}; still configuring: {', '.join(stuck)}") from None
+
+
 BROWSER_FLAGS = ["--init", "--read-only", "--tmpfs", "/tmp", "--tmpfs", "/run", "--cap-drop", "ALL",
                  "--cap-add", "NET_ADMIN", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "SETPCAP",
                  "--cap-add", "CHOWN", "--security-opt", "no-new-privileges",
@@ -288,6 +336,7 @@ class SpaceHost:
 
         until("the space answers /health", answers, 60, every=0.05)
         self.healthy_after = time.monotonic() - began
+        network_settled()
 
     def stop(self) -> int | None:
         if docker("ps", "-aq", "-f", f"name=^{self.container}$", check=False):
@@ -619,6 +668,7 @@ def the_browser(w: SpaceWorld) -> None:
                  "anotherContainerOnTheSpaceNetwork": browser.answers_from(stranger)}
     finally:
         docker("rm", "-f", stranger, check=False)
+        network_settled()
     front = subprocess.run(["docker", "exec", f"{RUN}-front", "wget", "-q", "-T", "5", "-O", "-",
                             f"http://{browser.ip}:{browser.port}/json/version"], capture_output=True, text=True)
     reach["front"] = front.returncode == 0
@@ -1237,6 +1287,16 @@ def prove_docker(image: str, browser_image: str) -> tuple[SpaceWorld, bool]:
             prove_without_browser(world)
     except Exception as error:
         print(redact(f"FAILED: {error}", world.hidden), file=sys.stderr)
+        step = redact(str(error), world.hidden)
+        if not world.steps or world.steps[-1]["step"] != step:
+            try:
+                evidence = world.capture(f"failed {error}") if world.browser else []
+            except Exception as lost:
+                evidence = [f"capture failed: {lost}"]
+            world.steps.append(json.loads(redact(json.dumps({
+                "step": step, "pass": False, "evidence": evidence,
+                "observed": {"pageErrors": world.page_errors, "consoleErrors": world.console_errors},
+            }), world.hidden)))
         failed = True
     finally:
         try:
