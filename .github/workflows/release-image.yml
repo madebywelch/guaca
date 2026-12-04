@@ -28,7 +28,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: aws-linux-4cpu-16gb
+            runner: [self-hosted, ring0, default]
           - arch: arm64
             runner: aws-linux-arm-2cpu-4gb
     runs-on: ${{ matrix.runner }}
@@ -131,7 +131,7 @@ jobs:
 
   publish:
     needs: build
-    runs-on: aws-release-linux-2cpu-4gb
+    runs-on: [self-hosted, ring0, small]
     timeout-minutes: 15
     concurrency:
       group: release-image-${{ inputs.version }}

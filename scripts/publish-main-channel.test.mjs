@@ -97,9 +97,9 @@ test("an unpublished descendant can advance the channel", (t) => {
   });
 });
 
-test("mutable tags use the release pool, while a recovered architecture can replace its run artifact", () => {
+test("mutable tags publish from a small ring0 runner, while a recovered architecture can replace its run artifact", () => {
   for (const file of [main, release]) {
-    assert.match(file, /publish:\n    needs: build\n    runs-on: aws-release-linux-2cpu-4gb/);
+    assert.match(file, /publish:\n    needs: build\n    runs-on: \[self-hosted, ring0, small\]/);
     assert.match(file, /overwrite: true/);
     assert.match(file, /fail-fast: false/);
   }

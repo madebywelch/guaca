@@ -19,7 +19,7 @@ defaults:
 jobs:
   judge:
     name: judge (main's grants lint on the pull request)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ring0, small]
     timeout-minutes: 10
     steps:
       - name: Check out main, whose scripts are the only code this job runs

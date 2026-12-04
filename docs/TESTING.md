@@ -277,7 +277,8 @@ job that is red only in CI is a finding about the test, not a reason to retry
 until it passes.
 
 **Adding a job.** Add one block under `jobs:` with its own `runs-on:
-ubuntu-24.04` and `timeout-minutes`, and add its id to `gate`'s `needs`. A
+[self-hosted, ring0, default]` (or `small` for a light job) and
+`timeout-minutes`, and add its id to `gate`'s `needs`. A
 part of the gate belongs in `ci.sh` first, as a new argument that `all` runs
 too, so a laptop and CI keep running the same thing:
 `scripts/check-ci-parts.py`, in `ci.sh scripts`, fails while a part `ci.sh`
