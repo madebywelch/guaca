@@ -807,12 +807,74 @@ def help_lists_every_setting() -> None:
     check("--help lists every setting the script reads", not missing, missing)
 
 
+LINK_LOCAL = "fe80000000000000a8bfe1fffea81730 {index:02x} 40 20 {flags:02x} {name:>8}"
+
+
+def the_proof_opens_no_page_while_the_network_changes() -> None:
+    sys.path.insert(0, str(HERE))
+    import prove
+
+    settled = LINK_LOCAL.format(index=7, flags=0x80, name="veth1")
+    tentative = LINK_LOCAL.format(index=7, flags=0xc0, name="veth1")
+    check("a link that is up with its link-local address still tentative is not settled",
+          prove.unsettled_links(tentative, {"veth1": True}) == ["veth1"])
+    check("a link that is up with no link-local address yet is not settled",
+          prove.unsettled_links("", {"veth1": True}) == ["veth1"])
+    check("a tentative address on a link that is down is not settled either",
+          prove.unsettled_links(tentative, {"veth1": False}) == ["veth1"])
+    check("links holding their link-local addresses, and links that will get none, are settled",
+          prove.unsettled_links(settled, {"veth1": True, "br-down": False, "tun0": False}) == [])
+
+    readings = iter([tentative, tentative, "", settled])
+    seen: list[str] = []
+    calls: list[list[str]] = []
+
+    def inet6(path: Path) -> str:
+        if path != Path("/proc/net/if_inet6"):
+            return original(path)
+        seen.append(next(readings, settled))
+        return seen[-1]
+
+    def docker(*args: str, **_: object) -> str:
+        calls.append(list(args))
+        return {"port": "127.0.0.1:49999", "inspect": "true"}.get(args[0], "")
+
+    def curl(*_: object, **__: object) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess([], 0, stdout='{"status":"ok"}', stderr="")
+
+    config = prove.machine_config(without_browser=True)
+    original, saved = prove.read_or_empty, (prove.docker, prove.host_links, prove.subprocess.run, prove.SETTLED_WITHIN)
+    prove.read_or_empty, prove.docker, prove.host_links = inet6, docker, lambda: {"veth1": True}
+    prove.subprocess.run = curl
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            prove.SpaceHost("guacad:test", config, Path(scratch)).start()
+        check("a started space is handed to a page only after its new link-local addresses settle",
+              seen[-1:] == [settled] and tentative in seen and "" in seen, seen)
+        readings = iter([])
+        seen.clear()
+        prove.host_links = lambda: {"veth1": True, "veth2": True}
+        prove.SETTLED_WITHIN = 0.3
+        with tempfile.TemporaryDirectory() as scratch:
+            try:
+                prove.SpaceHost("guacad:test", config, Path(scratch)).start()
+                refused = ""
+            except prove.Failed as error:
+                refused = str(error)
+        check("a network that never settles fails the proof by name instead of opening a page",
+              refused.startswith("the host's network interfaces finish configuring"), refused)
+    finally:
+        prove.read_or_empty = original
+        prove.docker, prove.host_links, prove.subprocess.run, prove.SETTLED_WITHIN = saved
+
+
 def main() -> int:
     for tool in ("curl", "jq", "openssl"):
         if subprocess.run(["sh", "-c", f"command -v {tool}"], capture_output=True).returncode:
             print(f"{tool} is not installed; this test needs it", file=sys.stderr)
             return 2
     help_lists_every_setting()
+    the_proof_opens_no_page_while_the_network_changes()
     with tempfile.TemporaryDirectory() as scratch:
         run = Run(Fly(), Path(scratch))
         dry_runs(run)
