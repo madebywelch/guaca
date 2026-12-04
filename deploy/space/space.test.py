@@ -816,23 +816,25 @@ def the_proof_opens_no_page_while_the_network_changes() -> None:
 
     settled = LINK_LOCAL.format(index=7, flags=0x80, name="veth1")
     tentative = LINK_LOCAL.format(index=7, flags=0xc0, name="veth1")
-    check("a link that is up with its link-local address still tentative is not settled",
-          prove.unsettled_links(tentative, {"veth1": True}) == ["veth1"])
-    check("a link that is up with no link-local address yet is not settled",
-          prove.unsettled_links("", {"veth1": True}) == ["veth1"])
-    check("a tentative address on a link that is down is not settled either",
-          prove.unsettled_links(tentative, {"veth1": False}) == ["veth1"])
-    check("links holding their link-local addresses, and links that will get none, are settled",
-          prove.unsettled_links(settled, {"veth1": True, "br-down": False, "tun0": False}) == [])
+    failed = LINK_LOCAL.format(index=8, flags=0xc8, name="veth2")
+    check("a link whose address is still tentative is not settled",
+          prove.unsettled_links(f"{settled}\n{tentative}") == ["veth1"])
+    check("a host where no address is tentative is settled, whatever links hold no link-local address",
+          prove.unsettled_links(settled) == [] and prove.unsettled_links("") == [])
+    check("an address that failed duplicate detection never changes again, so it is not waited on",
+          prove.unsettled_links(failed) == [])
+    check("a tentative global address on a link is waited on like a link-local one",
+          prove.unsettled_links("20010db8000000000000000000000001 09 40 00 c0  br-test") == ["br-test"])
 
-    readings = iter([tentative, tentative, "", settled])
+    readings = iter([tentative, tentative, settled])
+    rest = settled
     seen: list[str] = []
     calls: list[list[str]] = []
 
     def inet6(path: Path) -> str:
         if path != Path("/proc/net/if_inet6"):
             return original(path)
-        seen.append(next(readings, settled))
+        seen.append(next(readings, rest))
         return seen[-1]
 
     def docker(*args: str, **_: object) -> str:
@@ -843,17 +845,15 @@ def the_proof_opens_no_page_while_the_network_changes() -> None:
         return subprocess.CompletedProcess([], 0, stdout='{"status":"ok"}', stderr="")
 
     config = prove.machine_config(without_browser=True)
-    original, saved = prove.read_or_empty, (prove.docker, prove.host_links, prove.subprocess.run, prove.SETTLED_WITHIN)
-    prove.read_or_empty, prove.docker, prove.host_links = inet6, docker, lambda: {"veth1": True}
-    prove.subprocess.run = curl
+    original, saved = prove.read_or_empty, (prove.docker, prove.subprocess.run, prove.SETTLED_WITHIN)
+    prove.read_or_empty, prove.docker, prove.subprocess.run = inet6, docker, curl
     try:
         with tempfile.TemporaryDirectory() as scratch:
             prove.SpaceHost("guacad:test", config, Path(scratch)).start()
         check("a started space is handed to a page only after its new link-local addresses settle",
-              seen[-1:] == [settled] and tentative in seen and "" in seen, seen)
+              seen[-1:] == [settled] and tentative in seen, seen)
         readings = iter([])
-        seen.clear()
-        prove.host_links = lambda: {"veth1": True, "veth2": True}
+        rest = tentative
         prove.SETTLED_WITHIN = 0.3
         with tempfile.TemporaryDirectory() as scratch:
             try:
@@ -862,10 +862,11 @@ def the_proof_opens_no_page_while_the_network_changes() -> None:
             except prove.Failed as error:
                 refused = str(error)
         check("a network that never settles fails the proof by name instead of opening a page",
-              refused.startswith("the host's network interfaces finish configuring"), refused)
+              refused.startswith("the host's network interfaces finish configuring") and refused.endswith("veth1"),
+              refused)
     finally:
         prove.read_or_empty = original
-        prove.docker, prove.host_links, prove.subprocess.run, prove.SETTLED_WITHIN = saved
+        prove.docker, prove.subprocess.run, prove.SETTLED_WITHIN = saved
 
 
 def main() -> int:
