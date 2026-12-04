@@ -5,6 +5,7 @@ import { useFollowBottom } from "./follow";
 
 function box(content: number, view: number, late = false) {
   const el = document.createElement("div");
+  document.createElement("div").append(el);
   let height = content;
   let viewport = view;
   let top = 0;
@@ -37,6 +38,13 @@ function box(content: number, view: number, late = false) {
     },
     shrink: (by: number) => {
       height -= by;
+      if (top > height - viewport) {
+        top = Math.max(0, height - viewport);
+        announce();
+      }
+    },
+    stretch: (by: number) => {
+      viewport += by;
       if (top > height - viewport) {
         top = Math.max(0, height - viewport);
         announce();
@@ -93,6 +101,8 @@ class WatchedResizeObserver {
     for (const held of watchers.values()) held.delete(this.notify);
   }
 }
+
+type View = ReturnType<typeof attach>;
 
 function attach(content = 1000, view = 200, late = false) {
   const { result } = renderHook(() => useFollowBottom());
@@ -302,6 +312,381 @@ describe("what keeping up costs", () => {
 });
 
 describe("when the browser reports a scroll late", () => {
+  it("holds the end when the box grows for a moment around it before the scroll is reported", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const around = view.el.parentElement!;
+    const line = around.appendChild(document.createElement("p"));
+    await Promise.resolve();
+    flushFrames();
+
+    line.remove();
+    view.stretch(52);
+    around.prepend(document.createElement("section"));
+    view.stretch(-152);
+    await Promise.resolve();
+    view.deliver();
+    flushFrames();
+
+    expect(view.behind()).toBe(0);
+  });
+
+  it("writes the end when the scroll event is first to see rows had left", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const row = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+
+    row.remove();
+    view.shrink(56);
+    view.grow(44);
+    view.deliver();
+
+    expect(view.behind()).toBe(0);
+  });
+
+  it("leaves a card unfolding in the last row where it starts", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const card = view.el.appendChild(document.createElement("section"));
+    await Promise.resolve();
+    flushFrames();
+
+    card.append(document.createElement("p"));
+    view.grow(200);
+    await Promise.resolve();
+    flushFrames();
+
+    expect(view.top()).toBe(800);
+  });
+
+  it.each<[string, (view: View, row: HTMLElement) => void]>([
+    [
+      "a wheel turned up",
+      (view) => view.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 })),
+    ],
+    ["a touch dragging the log", (view) => view.el.dispatchEvent(new Event("touchmove"))],
+    [
+      "an upward key",
+      () =>
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true })),
+    ],
+    [
+      "Shift Tab",
+      () =>
+        document.body.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }),
+        ),
+    ],
+    [
+      "focus moving to a control in the log",
+      (_, row) => row.dispatchEvent(new FocusEvent("focusin", { bubbles: true })),
+    ],
+    [
+      "a press on a row, as a drag-select starts",
+      (_, row) => row.dispatchEvent(new Event("pointerdown", { bubbles: true })),
+    ],
+  ])("keeps a reader who scrolled up after %s while rows leave", async (_, asking) => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const row = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+
+    asking(view, row);
+    view.scroll(-300);
+    row.remove();
+    await Promise.resolve();
+    view.deliver();
+    flushFrames();
+    view.grow(100);
+    view.hook.follow();
+    flushFrames();
+
+    expect(view.top()).toBe(500);
+  });
+
+  it("keeps a scrollbar drag that text arrived in the middle of", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const row = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+
+    view.el.dispatchEvent(new Event("pointerdown"));
+    view.grow(20);
+    view.hook.follow();
+    flushFrames();
+    flushFrames();
+    flushFrames();
+    view.scroll(-300);
+    row.remove();
+    await Promise.resolve();
+    view.deliver();
+    flushFrames();
+
+    expect(view.top()).toBe(520);
+  });
+
+  it("does not let a write in the same frame clear what the operator asked", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const row = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+
+    view.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    view.grow(20);
+    view.hook.follow();
+    view.scroll(-300);
+    row.remove();
+    await Promise.resolve();
+    view.deliver();
+    flushFrames();
+
+    expect(view.top()).toBe(520);
+  });
+
+  it.each<[string, () => void]>([
+    ["the pointer comes up", () => document.dispatchEvent(new Event("pointerup"))],
+    ["the press is cancelled", () => document.dispatchEvent(new Event("pointercancel"))],
+    ["a drag ends", () => document.dispatchEvent(new Event("dragend"))],
+    ["the window loses focus", () => window.dispatchEvent(new Event("blur"))],
+    ["the pointer loses capture", () => document.dispatchEvent(new Event("lostpointercapture"))],
+    [
+      "the pointer moves with no button down",
+      () => document.dispatchEvent(Object.assign(new Event("pointermove"), { buttons: 0 })),
+    ],
+  ])("forgets a press two frames after %s", async (_, lift) => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const row = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+
+    view.el.dispatchEvent(new Event("pointerdown"));
+    flushFrames();
+    flushFrames();
+    flushFrames();
+    lift();
+    flushFrames();
+    flushFrames();
+    row.remove();
+    view.shrink(56);
+    view.grow(44);
+    await Promise.resolve();
+    view.deliver();
+    flushFrames();
+
+    expect(view.behind()).toBe(0);
+  });
+
+  it("keeps a press through a drag that moves with the button down", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const row = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+
+    view.el.dispatchEvent(new Event("pointerdown"));
+    document.dispatchEvent(Object.assign(new Event("pointermove"), { buttons: 1 }));
+    flushFrames();
+    flushFrames();
+    flushFrames();
+    view.scroll(-300);
+    row.remove();
+    await Promise.resolve();
+    view.deliver();
+    flushFrames();
+
+    expect(view.top()).toBe(500);
+  });
+
+  it("keeps an ask through the frame after it, where its scroll lands", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const row = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+
+    view.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    flushFrames();
+    view.scroll(-300);
+    row.remove();
+    await Promise.resolve();
+    view.deliver();
+    flushFrames();
+
+    expect(view.top()).toBe(500);
+  });
+
+  it("does not let an earlier ask's expiry end a newer one", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const row = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+
+    view.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    flushFrames();
+    view.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    flushFrames();
+    view.scroll(-300);
+    row.remove();
+    await Promise.resolve();
+    view.deliver();
+    flushFrames();
+
+    expect(view.top()).toBe(500);
+  });
+
+  it("forgets a removal around the log once two frames have passed", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const around = view.el.parentElement!;
+    const line = around.appendChild(document.createElement("p"));
+    await Promise.resolve();
+    flushFrames();
+
+    line.remove();
+    await Promise.resolve();
+    flushFrames();
+    flushFrames();
+    view.scroll(-300);
+    view.deliver();
+    view.grow(100);
+    view.hook.follow();
+    flushFrames();
+
+    expect(view.top()).toBe(500);
+  });
+
+  it("does not let an earlier removal's expiry end a newer one", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const first = view.el.appendChild(document.createElement("p"));
+    const second = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+
+    first.remove();
+    await Promise.resolve();
+    flushFrames();
+    second.remove();
+    await Promise.resolve();
+    flushFrames();
+    view.stretch(52);
+    view.stretch(-52);
+    view.deliver();
+
+    expect(view.behind()).toBe(0);
+  });
+
+  it("goes back to reading offsets once it has written the end after a removal", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const row = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+    flushFrames();
+
+    row.remove();
+    await Promise.resolve();
+    view.grow(20);
+    view.hook.follow();
+    view.scroll(-300);
+    view.deliver();
+
+    expect(view.top()).toBe(520);
+  });
+
+  it("holds the end when the box grows for a moment and shrinks with no row changed", () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+
+    view.stretch(52);
+    view.narrow(152);
+    view.deliver();
+
+    expect(view.behind()).toBe(0);
+  });
+
+  it("writes the end from the removal itself when nothing else looks", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const row = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+
+    row.remove();
+    view.shrink(56);
+    view.grow(44);
+    await Promise.resolve();
+
+    expect(view.behind()).toBe(0);
+  });
+
+  it("stays where the page put a message it reveals just after rows left", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    const row = view.el.appendChild(document.createElement("p"));
+    const gone = view.el.appendChild(document.createElement("p"));
+    await Promise.resolve();
+    row.scrollIntoView = () => {
+      view.el.scrollTop = 400;
+    };
+
+    gone.remove();
+    await Promise.resolve();
+    view.hook.reveal(row);
+    view.deliver();
+    view.grow(100);
+    view.hook.follow();
+    flushFrames();
+
+    expect(view.top()).toBe(400);
+  });
+
+  it("keeps following when the message it reveals is already at the end", () => {
+    const view = attach();
+    view.hook.pin();
+    const row = view.el.appendChild(document.createElement("p"));
+    row.scrollIntoView = () => {};
+
+    view.hook.reveal(row);
+    view.grow(100);
+    view.hook.follow();
+
+    expect(view.behind()).toBe(0);
+  });
+
+  it("holds the end when rows leave and others arrive before the scroll is reported", async () => {
+    const view = attach(1000, 200, true);
+    view.hook.pin();
+    view.deliver();
+    const live = view.el.appendChild(document.createElement("p"));
+
+    live.remove();
+    view.shrink(300);
+    await Promise.resolve();
+    view.el.append(document.createElement("p"));
+    view.grow(300);
+    view.hook.follow();
+    await Promise.resolve();
+    view.deliver();
+    flushFrames();
+
+    expect(view.behind()).toBe(0);
+    view.grow(100);
+    view.hook.follow();
+    expect(view.behind()).toBe(0);
+  });
+
   it("lets go of a nudge the event has not arrived for yet", () => {
     const view = attach(1000, 200, true);
     view.hook.pin();

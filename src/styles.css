@@ -264,6 +264,10 @@ kbd {
   font: inherit;
 }
 
+[data-tauri-drag-region] {
+  user-select: none;
+}
+
 button {
   font: inherit;
   color: inherit;
@@ -9191,7 +9195,6 @@ button.artifacts__version[aria-pressed="true"] {
   padding: 0 var(--column-edge);
   background: var(--ground);
   flex: none;
-  user-select: none;
 }
 
 .topbar[data-lights] {

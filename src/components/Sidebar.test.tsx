@@ -134,6 +134,15 @@ beforeEach(() => {
   useStore.setState({ groups: [], agents: [], railGroup: null });
 });
 
+describe("the rail's brand corner", () => {
+  it("is a window drag region, so a drag on it selects nothing", () => {
+    const { container } = draw([], []);
+    expect(container.querySelector(".rail__brand")?.hasAttribute("data-tauri-drag-region")).toBe(
+      true,
+    );
+  });
+});
+
 describe("group header", () => {
   it("does not draw the pinned model in the rail at all", () => {
     const { container } = draw([group("everyone", MODEL)]);

@@ -318,6 +318,21 @@ describe("the navigation columns", () => {
   });
 });
 
+describe("the window's chrome", () => {
+  it.each(["topbar", "rail__brand", "pane__header"])(
+    "selects nothing when a drag starts on .%s",
+    (chrome) => {
+      const bar = nest(chrome);
+      bar.setAttribute("data-tauri-drag-region", "");
+      expect(getComputedStyle(bar).userSelect).toBe("none");
+    },
+  );
+
+  it.each(["pane__scroll", "task-map", "settings__pane"])("leaves .%s selectable", (reading) => {
+    expect(getComputedStyle(nest(reading)).userSelect).not.toBe("none");
+  });
+});
+
 describe("the window's columns", () => {
   it.each(["rail__list", "grail__list", "pane__scroll", "agent-panel"])(
     "scrolls .%s on one axis",

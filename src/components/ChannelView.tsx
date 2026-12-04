@@ -87,7 +87,7 @@ export function ChannelView({
   const conversationVisit = useStore((state) => state.conversationVisit);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
 
-  const { ref: scrollRef, node: transcript, follow, pin } = useFollowBottom();
+  const { ref: scrollRef, node: transcript, follow, pin, reveal } = useFollowBottom();
 
   const agent = lookups.byId(channel);
   const crew = useStore((s) => s.groups.find((group) => group.id === agent?.groupId)?.name);
@@ -189,10 +189,10 @@ export function ChannelView({
     if (!focused || messages === undefined) return;
     const row = transcript()?.querySelector<HTMLElement>(`[data-message~="${focused}"]`);
     if (!row) return;
-    row.scrollIntoView({ block: "center" });
+    reveal(row);
     const timer = window.setTimeout(clearFocus, FLASH_MS);
     return () => window.clearTimeout(timer);
-  }, [focused, messages, clearFocus, transcript, reading]);
+  }, [focused, messages, clearFocus, transcript, reading, reveal]);
 
   const paused = agent?.lifecycle === "paused";
 
