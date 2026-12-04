@@ -334,7 +334,62 @@ touched the keyboard or pointer for five seconds; otherwise the run is
 reported as not run rather than forced. A notification banner is pressed only
 once its frame lies wholly on the main display and is unchanged since the
 previous read, so a banner still sliding in is never pressed, and a press that
-fails is not repeated. These scenarios need Accessibility (and, for
+fails is not repeated.
+
+A real click, drag, scroll or key press, Escape included, is posted only once
+the probe has checked where it lands. The window server's top window at the
+point has to be the test build's main window, not just any window of its own
+such as a tooltip or a menu. Only fully transparent windows and the
+full-display windows of the Dock, the Window Server and the lock screen are
+looked through; any other window over the point, full-display or not, is in the
+way. The test build has to be in front, and the window the input is for (the
+main window, or the panel for a key meant for it) has to hold the keyboard.
+Otherwise the step fails without posting anything and names what is in the
+way: another app's window and its layer, the app in front, or the window
+without the keyboard. The menu bar, status items included, is drawn in Window
+Server windows at layers 24 and 25, so a click on the menu bar icon is checked
+against what will receive it instead. Only a window above the menu bar's layer
+(25) can cover a status item, so at the icon's center no such window of
+another app may be over the point; alerts, normal windows and the desktop sit
+below the menu bar and are ignored. The element Accessibility finds there has
+to be the test build's own menu bar item, in the frame the icon reports. There is no front check, since the app in front
+is the one the panel should hand the keyboard back to. Just before the button goes down,
+the helper asks Accessibility again which process owns the element under the
+point and refuses if it is not the test build. It then waits for each move,
+press and release to show in the system's pointer and button state rather
+than sleeping a fixed time, and it puts the pointer back where it was. If a
+step is refused or times out after the button went down, the helper releases
+the button and puts the pointer back before it refuses, so a failure never
+leaves the button held. A scroll sets each wheel event's location to the
+target and, where Accessibility exposes the scroll bar under the point, waits
+for its value to change before the pointer goes back. The window
+server moves a dragged window by the motion it receives, so a drag goes in
+steps of at most 3 points, each carrying its own motion delta, and after each
+step the helper reads the window's position, up to 40 times 5 ms apart, until
+the window is within a point of where that much motion puts it, before it
+posts the next. If the window has not moved at all after the first step, the
+drag finishes its path without waiting and reports that the window did not
+move. If a later step never lands, the drag stops there and reports how far
+short it stayed. Before a scenario clicks or
+drags in the window, it moves the window through Accessibility so that the
+points it will act on are clear, rather than the whole window, since an alert
+that will not go away can sit where no window of that size avoids it. Only
+other apps' windows in front of the test build's window and inside the menu
+bar and the Dock count; the menu bar's own strips do not. Places are tried
+fewest covered targets first, then least covered window, then nearest: the
+corners, edges and middle of the screen and the places beside each window in
+the way, keeping room for a drag. For a scenario that drags, the window
+before and after the drag stays 100 points from every edge of that frame, or
+as far as the screen leaves room for, since macOS holds a window being dragged
+at a screen edge. At each place the targets, measured from the
+page, are checked against the window server's top window, and the next place
+is tried if one is covered or if macOS keeps the window somewhere else. If none of the first twelve clears them all, the
+scenario fails naming the window and the target it covers. A target the guard
+later finds covered, such as one that only appears after the page settles, is
+added to the scenario's targets and the window is placed again the same way
+before the step goes on; the step fails only if no place clears it. Because
+the guard looks through the lock screen's shield, it also asks whether the
+session is locked and fails the step if it is. These scenarios need Accessibility (and, for
 `capture`, Screen Recording) for the app that runs the command, and fail with
 that reason until it has them. macOS grants both to the responsible process:
 the terminal a person runs the command in, or the agent or service that

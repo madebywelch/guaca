@@ -306,7 +306,7 @@ AWAY = 5.0
 
 INPUT_SLACK = 0.5
 
-REAL_INPUT = frozenset({"click-icon", "escape", "key", "release"})
+REAL_INPUT = frozenset({"click-icon", "key", "release", "click", "drag", "scroll"})
 HELD_MODIFIERS = 0x100000 | 0x40000 | 0x20000
 STORED_EVERY = 2.0
 
@@ -741,6 +741,7 @@ class App:
         self.socket = scratch.channel / "probe.sock"
         self.client: Client | None = None
         self.pid: int | None = None
+        self.placement: tuple[tuple[float, float], list[tuple[str, float, float]]] = ((0, 0), [])
         scratch.track(self.forget)
         scratch.track(self.quit)
 
@@ -1802,18 +1803,20 @@ def scenario_escape(record: Record, scratch: Scratch) -> None:
         wait_until("Finder is in front", lambda: front().get("bundle") == "com.apple.finder", 10)
         screen_step("clicking the icon for real")
         before = front()
-        helper("click-icon", str(app.pid))
+        real_click_icon(app, "clicking the icon for real")
         record.check("a real click opens the panel",
                      wait_quietly(lambda: app.state()["menubar"]["panelVisible"], 5) is not None, stop=True)
         keyboard = wait_quietly(lambda: any(w["label"] == "menubar" and w["focused"] for w in app.state()["windows"]), 3)
         record.check("the panel has the keyboard", keyboard is not None,
                      None if keyboard else {"front": front().get("bundle")})
-        helper("escape")
-        closed = wait_quietly(lambda: not app.state()["menubar"]["panelVisible"], 5)
-        record.check("a real Escape closes the panel", closed is not None)
         if keyboard is None:
+            closed = None
+            record.observe("a real Escape closes the panel", "not reached: the panel never had the keyboard")
             record.observe("the app that was in front is in front again", "not reached: the panel never had the keyboard")
         else:
+            real_key(app, "escape", "menubar")
+            closed = wait_quietly(lambda: not app.state()["menubar"]["panelVisible"], 5)
+            record.check("a real Escape closes the panel", closed is not None)
             record.check("the app that was in front is in front again",
                          wait_quietly(lambda: front().get("pid") == before.get("pid"), 5) is not None,
                          {"before": before.get("bundle"), "after": front().get("bundle")})
@@ -1906,10 +1909,230 @@ def press_in_page(app: App, role: str, name: str) -> None:
     app.client.page("main", do="click", role=role, name=name)
 
 
-def real_key(app: App, chord: str) -> None:
+def has_keys(app: App, window: str = "main") -> bool:
+    return any(w.get("label") == window and w.get("focused") for w in app.state()["windows"])
+
+
+def locked() -> bool:
+    return bool(helper("access").get("locked"))
+
+
+def unlocked(what: str) -> None:
+    if locked():
+        raise Refused(f"{what}: the screen is locked")
+
+
+def owns_keys(app: App, what: str, window: str = "main") -> None:
+    unlocked(what)
+    keys_ready(app, what, window)
+
+
+def keys_ready(app: App, what: str, window: str = "main") -> None:
+    ahead = front()
+    if ahead.get("pid") != app.pid:
+        raise Refused(f"{what}: {ahead.get('bundle') or 'another app'} is in front, not the test build")
+    if not wait_quietly(lambda: has_keys(app, window), 2):
+        raise Refused(f"{what}: the test build's {window} window does not have the keyboard")
+
+
+def covers(window: dict, display: dict) -> bool:
+    return (window["x"] <= display["x"] and window["y"] <= display["y"]
+            and window["x"] + window["width"] >= display["x"] + display["width"]
+            and window["y"] + window["height"] >= display["y"] + display["height"])
+
+
+def contains(rect: dict, x: float, y: float) -> bool:
+    return rect["x"] <= x < rect["x"] + rect["width"] and rect["y"] <= y < rect["y"] + rect["height"]
+
+
+def overlaps(a: dict, b: dict) -> bool:
+    return (a["x"] < b["x"] + b["width"] and b["x"] < a["x"] + a["width"]
+            and a["y"] < b["y"] + b["height"] and b["y"] < a["y"] + a["height"])
+
+
+LOOK_THROUGH = frozenset({"Dock", "Window Server", "loginwindow"})
+
+
+def in_the_way(seen: dict, x: float, y: float, pid: int | None, main: dict) -> str | None:
+    top = next((w for w in seen["windows"] if contains(w, x, y) and w.get("alpha", 1) > 0
+                and not (covers(w, seen["display"]) and w.get("owner") in LOOK_THROUGH)), None)
+    if top is None:
+        return f"no window is at {x:.0f},{y:.0f}"
+    if top["pid"] != pid:
+        return f"a window of {top.get('owner') or 'process ' + str(top['pid'])} (layer {top['layer']}) is over {x:.0f},{y:.0f}"
+    if any(abs(top[key] - main[key]) > 1 for key in ("x", "y", "width", "height")):
+        return f"a window of the test build other than its main window (layer {top['layer']}) is over {x:.0f},{y:.0f}"
+    return None
+
+
+class Covered(Refused):
+    pass
+
+
+def clear_at(app: App, x: float, y: float, what: str) -> None:
+    unlocked(what)
+    blocked = in_the_way(helper("screen"), x, y, app.pid, helper("frame", str(app.pid)))
+    if blocked:
+        raise Covered(f"{what}: {blocked}")
+    keys_ready(app, what)
+
+
+def cleared(app: App, x: float, y: float, what: str) -> tuple[float, float]:
+    try:
+        clear_at(app, x, y, what)
+        return x, y
+    except Covered as why:
+        frame = helper("frame", str(app.pid))
+        inside = (x - frame["x"], y - frame["y"])
+        reach, points = app.placement
+        try:
+            now = place_window(app, reach, [*points, (what, *inside)])
+        except Refused as nowhere:
+            raise Refused(f"{why}, and moving the window did not help: {nowhere}") from None
+        x, y = now["x"] + inside[0], now["y"] + inside[1]
+        clear_at(app, x, y, what)
+        return x, y
+
+
+def real_click(app: App, x: float, y: float, what: str, count: int = 1) -> None:
+    person_away(what)
+    x, y = cleared(app, x, y, what)
+    helper("click", str(app.pid), f"{x:.1f}", f"{y:.1f}", str(count))
+
+
+def real_drag(app: App, start: tuple[float, float], end: tuple[float, float], what: str) -> dict:
+    person_away(what)
+    x, y = cleared(app, *start, what)
+    return helper("drag", str(app.pid), *(f"{value:.1f}" for value in (x, y, end[0] + x - start[0], end[1] + y - start[1])))
+
+
+def real_scroll(app: App, x: float, y: float, lines: int, what: str) -> None:
+    person_away(what)
+    x, y = cleared(app, x, y, what)
+    helper("scroll", str(app.pid), f"{x:.1f}", f"{y:.1f}", str(lines))
+
+
+MENU_BAR_LAYER = 25
+
+
+def over_icon(seen: dict, x: float, y: float, pid: int | None) -> str | None:
+    above = next((w for w in seen["windows"] if contains(w, x, y) and w["layer"] > MENU_BAR_LAYER and w["pid"] != pid
+                  and w.get("alpha", 1) > 0 and not (covers(w, seen["display"]) and w.get("owner") in LOOK_THROUGH)), None)
+    if above is None:
+        return None
+    return f"a window of {above.get('owner') or 'process ' + str(above['pid'])} (layer {above['layer']}) is over {x:.0f},{y:.0f}"
+
+
+def icon_hit(hit: dict, icon: dict, pid: int | None) -> bool:
+    top = (hit.get("chain") or [{}])[0]
+    return (hit.get("pid") == pid and top.get("role") == "AXMenuBarItem"
+            and all(abs(top.get(key, math.inf) - icon[key]) <= 1 for key in ("x", "y", "width", "height")))
+
+
+def real_click_icon(app: App, what: str) -> None:
+    person_away(what)
+    unlocked(what)
+    icon = helper("icon", str(app.pid))
+    x, y = icon["x"] + icon["width"] / 2, icon["y"] + icon["height"] / 2
+    blocked = over_icon(helper("screen"), x, y, app.pid)
+    if blocked:
+        raise Refused(f"{what}: {blocked}")
+    hit = helper("hit", f"{x:.1f}", f"{y:.1f}")
+    if not icon_hit(hit, icon, app.pid):
+        top = (hit.get("chain") or [{}])[0]
+        raise Refused(f"{what}: Accessibility finds {top.get('role') or 'nothing'} of process {hit.get('pid')} "
+                      f"at {x:.0f},{y:.0f}, not the test build's menu bar icon")
+    helper("click-icon", str(app.pid))
+
+
+def obstructions(seen: dict, pid: int | None) -> list[dict]:
+    windows, visible, display = seen["windows"], seen["visible"], seen["display"]
+    ours = next((index for index, w in enumerate(windows) if w["pid"] == pid and w["layer"] == 0), len(windows))
+    return [w for w in windows[:ours] if w["pid"] != pid and w["layer"] >= 0 and w.get("alpha", 1) > 0
+            and not covers(w, display) and overlaps(w, visible)
+            and not (w.get("owner") == "Window Server" and w["width"] >= display["width"])]
+
+
+def overlap_area(a: dict, b: dict) -> float:
+    return (max(0, min(a["x"] + a["width"], b["x"] + b["width"]) - max(a["x"], b["x"]))
+            * max(0, min(a["y"] + a["height"], b["y"] + b["height"]) - max(a["y"], b["y"])))
+
+
+def covering(spot: tuple[float, float], points: list[tuple[str, float, float]],
+             blocking: list[dict]) -> list[tuple[str, str]]:
+    found = []
+    for label, x, y in points:
+        over = next((w for w in blocking if contains(w, spot[0] + x, spot[1] + y)), None)
+        if over:
+            found.append((label, over.get("owner") or f"process {over['pid']}"))
+    return found
+
+
+def candidates(width: float, height: float, visible: dict, blocking: list[dict], at: tuple[float, float],
+               points: list[tuple[str, float, float]]) -> list[tuple[float, float]]:
+    right = visible["x"] + visible["width"] - width
+    bottom = visible["y"] + visible["height"] - height
+    xs = ({at[0], visible["x"], (visible["x"] + right) / 2, right}
+          | {w["x"] + w["width"] for w in blocking} | {w["x"] - width for w in blocking})
+    ys = ({at[1], visible["y"], (visible["y"] + bottom) / 2, bottom}
+          | {w["y"] + w["height"] for w in blocking} | {w["y"] - height for w in blocking})
+    spots = {(round(x), round(y)) for x in xs for y in ys
+             if visible["x"] <= x <= right and visible["y"] <= y <= bottom}
+
+    def cost(spot: tuple[float, float]) -> tuple:
+        rect = {"x": spot[0], "y": spot[1], "width": width, "height": height}
+        return (len(covering(spot, points, blocking)), sum(overlap_area(rect, w) for w in blocking),
+                abs(spot[0] - at[0]) + abs(spot[1] - at[1]), spot)
+
+    return sorted(spots, key=cost)
+
+
+PLACES = 12
+EDGE_MARGIN = 100
+
+
+def inset(visible: dict, width: float, height: float, margin: float) -> dict:
+    across = min(margin, max(0, (visible["width"] - width) / 2))
+    down = min(margin, max(0, (visible["height"] - height) / 2))
+    return {"x": visible["x"] + across, "y": visible["y"] + down,
+            "width": visible["width"] - 2 * across, "height": visible["height"] - 2 * down}
+
+
+def place_window(app: App, reach: tuple[float, float] = (0, 0),
+                 points: list[tuple[str, float, float]] = ()) -> dict:
+    seen = helper("screen")
+    now = helper("frame", str(app.pid))
+    width, height = now["width"] + reach[0], now["height"] + reach[1]
+    area = inset(seen["visible"], width, height, EDGE_MARGIN if any(reach) else 0)
+    spots = candidates(width, height, area, obstructions(seen, app.pid), (now["x"], now["y"]), list(points))
+    if not spots:
+        raise Refused(f"a {width:.0f} by {height:.0f} window does not fit inside the menu bar and the Dock")
+    best: list[tuple[str, str]] = []
+    for spot in spots[:PLACES]:
+        if (now["x"], now["y"]) != spot:
+            helper("place", str(app.pid), str(spot[0]), str(spot[1]))
+        taken = wait_quietly(lambda: here if abs(
+            (here := helper("frame", str(app.pid)))["x"] - spot[0]) <= 1 and abs(here["y"] - spot[1]) <= 1 else None, 5)
+        if not taken:
+            now = helper("frame", str(app.pid))
+            refused = [("the window", f"macOS kept it at {now['x']:.0f},{now['y']:.0f} instead of {spot[0]},{spot[1]}")]
+            best = best or refused
+            continue
+        now = taken
+        live = helper("screen") if points else seen
+        covered = [(label, blocked) for label, x, y in points
+                   if (blocked := in_the_way(live, now["x"] + x, now["y"] + y, app.pid, now))]
+        if not covered:
+            app.placement = (reach, list(points))
+            return now
+        if not best or len(covered) < len(best):
+            best = covered
+    raise Refused(f"no place on the screen keeps every target clear; at the best one, {best[0][1]} ({best[0][0]})")
+
+
+def real_key(app: App, chord: str, window: str = "main") -> None:
     person_away(f"pressing {chord}")
-    if front().get("pid") != app.pid:
-        raise Failed(f"the test build is no longer in front for {chord}")
+    owns_keys(app, f"pressing {chord}", window)
     held = helper("key", chord)["flags"] & HELD_MODIFIERS
     if held:
         try:
@@ -2223,16 +2446,15 @@ def lay_out(app: App) -> dict:
 
 def panel_focus(app: App) -> tuple[dict, dict | None]:
     assert app.client and app.pid
-    person_away("clicking the icon for real")
-    helper("click-icon", str(app.pid))
+    real_click_icon(app, "clicking the icon for real")
     wait_until("the panel opens with the keyboard", lambda: any(
         w["label"] == "menubar" and w["visible"] and w["focused"] for w in app.state()["windows"]), 5)
     wait_until("the panel lists the group", lambda: all(a in app.client.page("menubar", do="text") for a in AGENTS), 10)
     pointer = focus_in(app, "menubar")
-    real_key(app, "tab")
+    real_key(app, "tab", "menubar")
     keyboard = wait_quietly(lambda: (now if (now := focus_in(app, "menubar")).get("ring") and any(
         now.get("name", "").startswith(agent) for agent in AGENTS) else None), 3) or focus_in(app, "menubar")
-    helper("escape")
+    real_key(app, "escape", "menubar")
     wait_until("the panel closes", lambda: not app.state()["menubar"]["panelVisible"], 5)
     return pointer, keyboard
 
