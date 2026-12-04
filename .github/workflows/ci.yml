@@ -39,6 +39,13 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
+      - name: Install rustup
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: rustup toolchain install
       - env:
           GRANTS_APPROVALS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
         run: ./scripts/ci.sh grants
@@ -64,8 +71,11 @@ jobs:
       - name: Install pipx for the wordmark check
         run: |
           if ! command -v uv >/dev/null && ! command -v pipx >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends pipx
+            sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+            printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+            printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends pipx
           fi
       - id: install
         run: pnpm install --frozen-lockfile
@@ -88,8 +98,11 @@ jobs:
           persist-credentials: false
       - name: Install the Tauri headers
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+          printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+          printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
             build-essential libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
       - name: Install rustup
         run: |
@@ -121,8 +134,11 @@ jobs:
           persist-credentials: false
       - name: Install the C toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential libssl-dev pkg-config
+          sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+          printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+          printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends build-essential libssl-dev pkg-config
       - name: Install rustup
         run: |
           if ! command -v rustup >/dev/null; then
@@ -150,8 +166,11 @@ jobs:
       - name: Install Java
         run: |
           if ! command -v java >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends default-jre-headless
+            sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+            printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+            printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends default-jre-headless
           fi
       - run: ./scripts/ci.sh formal
 
@@ -178,8 +197,11 @@ jobs:
           persist-credentials: false
       - name: Install the C toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential libssl-dev pkg-config
+          sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+          printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+          printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends build-essential libssl-dev pkg-config
       - name: Install rustup
         run: |
           if ! command -v rustup >/dev/null; then
@@ -190,8 +212,11 @@ jobs:
         run: |
           if ! command -v google-chrome-stable >/dev/null; then
             curl -fsSL -o "$RUNNER_TEMP/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-            sudo apt-get update
-            sudo apt-get install -y "$RUNNER_TEMP/chrome.deb"
+            sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+            printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+            printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y "$RUNNER_TEMP/chrome.deb"
           fi
       - run: rustup toolchain install
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -231,8 +256,11 @@ jobs:
         run: |
           if ! command -v google-chrome-stable >/dev/null; then
             curl -fsSL -o "$RUNNER_TEMP/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-            sudo apt-get update
-            sudo apt-get install -y "$RUNNER_TEMP/chrome.deb"
+            sudo mkdir -p /etc/apt/apt.conf.d /etc/needrestart/conf.d
+            printf 'Acquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+            printf "\$nrconf{restart} = 'l';\n" | sudo tee /etc/needrestart/conf.d/99-no-restart.conf >/dev/null
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true update
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l apt-get -o Acquire::ForceIPv4=true install -y "$RUNNER_TEMP/chrome.deb"
           fi
       - name: Let Chromium sandbox itself under Ubuntu's AppArmor user namespace rule
         run: |

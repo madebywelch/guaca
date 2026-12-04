@@ -3,4 +3,3 @@ self-hosted-runner:
     - ring0
     - small
     - default
-    - aws-linux-arm-2cpu-4gb

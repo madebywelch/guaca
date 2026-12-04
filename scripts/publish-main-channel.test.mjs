@@ -142,7 +142,7 @@ test("release publication refuses to tag an image if a sibling artifact expired"
 test("a release tags no image until both architectures have checked their browser natively", () => {
   const build = release.slice(release.indexOf("\n  build:"), release.indexOf("\n  publish:"));
   const at = (step) => build.indexOf(`- name: ${step}`);
-  assert.match(build, /runner: aws-linux-arm-2cpu-4gb/);
+  assert.match(build, /runner: ubuntu-24.04-arm/);
   assert.match(build, /run: \.\/scripts\/browser-isolation\.sh/);
   assert.match(build, /run: python3 scripts\/browser-e2e\.py/);
   assert.ok(at("The browser reaches the public web and nothing else") > at("Build and push the browser"));

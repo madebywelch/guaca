@@ -30,7 +30,7 @@ jobs:
           - arch: amd64
             runner: [self-hosted, ring0, default]
           - arch: arm64
-            runner: aws-linux-arm-2cpu-4gb
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
