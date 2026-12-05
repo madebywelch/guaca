@@ -85,6 +85,43 @@ the mismatch before uploading. Recheck `origin/main` before upload when the
 request is specifically for latest `main`. If it advanced, rebuild or explicitly
 report the pinned revision instead of describing it as current.
 
+## Release with GitHub Actions
+
+The `release macOS` workflow (`.github/workflows/release-macos.yml`) runs every
+step below, from the backend images to the draft, on a fresh GitHub-hosted
+`macos-15` runner. Start it by hand from **Actions** on `main` once the version
+bump is merged:
+
+```sh
+gh workflow run release-macos.yml --repo madebywelch/guaca --ref main -f version=X.Y.Z
+```
+
+Leave `backend_image` and `browser_image` blank to build both images through
+the `release image` workflow, or give both `@sha256:` digests from one earlier
+run of it. `notes` replaces the default release notes. The workflow refuses to
+run off `main`, for a version other than the one the checkout carries, for a
+published release, or when the tag exists at another commit. It never
+publishes: it creates or refreshes the draft with the four assets, runs the
+release check below on it, and keeps the checksum, the manifest pair and both
+notarization receipts as a run artifact. The second-Mac check and publication
+stay manual.
+
+Signing runs in the protected `release` environment, which only `main` can
+use. Its secrets go into a temporary keychain removed at the end of the run:
+
+| Secret | Holds |
+| --- | --- |
+| `APPLE_CERTIFICATE_BASE64` | The Developer ID Application certificate and private key, exported as `.p12` and base64-encoded |
+| `APPLE_CERTIFICATE_PASSWORD` | The `.p12` export password |
+| `APPLE_ID` | The Apple Account email that notarizes for team `LN79XLHFLT` |
+| `APPLE_APP_SPECIFIC_PASSWORD` | That account's app-specific password |
+| `GUACA_RELEASE_SIGNING_KEY` | The PEM of the release manifest key, whose public half is in `release-keys.pub` |
+
+A run names each missing secret before building. Tauri never sees the Apple
+Account credentials, so it signs and leaves notarization to the steps after it,
+in the order this document fixes. The sections below are the same procedure on
+a Mac, for a local build or a repair.
+
 ## Build and sign
 
 Build the intended commit from a clean checkout. About embeds that commit;

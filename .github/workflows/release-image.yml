@@ -7,6 +7,19 @@ on:
         description: Version in the release checkout
         required: true
         type: string
+  workflow_call:
+    inputs:
+      version:
+        description: Version in the release checkout
+        required: true
+        type: string
+    outputs:
+      backend_image:
+        description: The published guacad image pinned by digest
+        value: ${{ jobs.publish.outputs.backend_image }}
+      browser_image:
+        description: The published browser image pinned by digest
+        value: ${{ jobs.publish.outputs.browser_image }}
 
 permissions:
   contents: read
@@ -133,6 +146,9 @@ jobs:
     needs: build
     runs-on: [self-hosted, ring0, small]
     timeout-minutes: 15
+    outputs:
+      backend_image: ${{ steps.digests.outputs.backend_image }}
+      browser_image: ${{ steps.digests.outputs.browser_image }}
     concurrency:
       group: release-image-${{ inputs.version }}
       queue: max
@@ -216,14 +232,18 @@ jobs:
           fi
 
       - name: Record the published digests
+        id: digests
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          for pair in "GUACA_BACKEND_IMAGE $IMAGE" "GUACA_BROWSER_IMAGE $BROWSER"; do
-            read -r variable repository <<< "$pair"
+          for pair in "GUACA_BACKEND_IMAGE backend_image $IMAGE" "GUACA_BROWSER_IMAGE browser_image $BROWSER"; do
+            read -r variable output repository <<< "$pair"
             digest=$(docker buildx imagetools inspect "$repository:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
             case "$digest" in
-              sha256:*) echo "$variable=$repository@$digest" >> "$GITHUB_STEP_SUMMARY" ;;
+              sha256:*)
+                echo "$variable=$repository@$digest" >> "$GITHUB_STEP_SUMMARY"
+                echo "$output=$repository@$digest" >> "$GITHUB_OUTPUT"
+                ;;
               *) echo "::error::The registry named no digest for $repository:$VERSION."; exit 1 ;;
             esac
           done
