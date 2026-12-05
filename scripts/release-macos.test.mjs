@@ -1,22 +1,24 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { sharedVersion, signature } from "./release-manifest.mjs";
 import {
   anonymousFault,
   defaultNotes,
+  fetchPeeledTag,
+  fetchReleaseState,
   imagePlan,
   indexFault,
   manifestFault,
   missingSecrets,
   notaryResult,
-  refOf,
-  releaseState,
   releaseVersion,
   SECRETS,
   tagFault,
@@ -95,62 +97,141 @@ test("the secrets check names each missing secret and never its value", () => {
   assert.equal(cli(["secrets"], all).status, 0);
 });
 
-test("a published release is never replaced, and an unreadable one is not taken as absent", () => {
-  assert.throws(() => releaseState({ status: 0, stdout: '{"isDraft":false}' }), /already published/);
-  assert.throws(() => releaseState({ status: 1, stderr: "HTTP 401: Bad credentials" }), /Could not read the release/);
-  assert.throws(() => releaseState({ status: 0, stdout: "{}" }), /no draft state/);
-  assert.equal(releaseState({ status: 1, stderr: "release not found" }), "absent");
-  assert.equal(releaseState({ status: 0, stdout: '{"isDraft":true}' }), "draft");
+const repo = "madebywelch/guaca";
+const apiUrl = "https://github.example/api/v3";
+const token = "test-token";
+const apiTag = "release/v1.2.3";
+const releaseRef = "/releases/tags/release%2Fv1.2.3";
+const releasePage = (page) => `/releases?per_page=100&page=${page}`;
+const tagRef = "/git/ref/tags/release%2Fv1.2.3";
+const tagObject = (type, sha) => ({ object: { type, sha } });
+const annotated = "e".repeat(40);
+const published = /already published\. Prepare a new version instead of replacing a live release\./;
+
+function fetchReplies(...replies) {
+  return async (url, { method, headers }) => {
+    assert.ok(replies.length, `unexpected request: ${url}`);
+    const [path, status, body = {}] = replies.shift();
+    assert.equal(url, `${apiUrl}/repos/${repo}${path}`);
+    assert.equal(method, "GET");
+    assert.deepEqual(headers, {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "guaca-release-macos",
+    });
+    return Response.json(body, { status });
+  };
+}
+
+const releaseLookup = (...replies) => fetchReleaseState(repo, apiTag, token, apiUrl, fetchReplies(...replies));
+const tagLookup = (...replies) => fetchPeeledTag(repo, apiTag, token, apiUrl, fetchReplies(...replies));
+
+test("a published release is never replaced, and an unreadable one is not taken as absent", async () => {
+  await assert.rejects(releaseLookup([releaseRef, 200]), published);
+  await assert.rejects(releaseLookup([releaseRef, 401]), /HTTP 401/);
+  await assert.rejects(releaseLookup([releaseRef, 404], [releasePage(1), 503]), /HTTP 503/);
+  await assert.rejects(releaseLookup([releaseRef, 404], [releasePage(1), 200, [{ tag_name: apiTag, draft: false }]]), published);
+  await assert.rejects(releaseLookup([releaseRef, 404], [releasePage(1), 200, [{ tag_name: apiTag }]]), /no draft state/);
 });
 
-test("an existing tag must already point at the commit being built", () => {
-  assert.throws(() => refOf({ status: 1, stderr: "HTTP 500" }), /Could not read the tag/);
-  assert.equal(refOf({ status: 1, stderr: "gh: Not Found (HTTP 404)" }), null);
-  assert.deepEqual(refOf({ status: 0, stdout: JSON.stringify({ object: { type: "tag", sha } }) }), { type: "tag", sha });
+test("only a completed search of the releases distinguishes a draft from absence", async () => {
+  const other = { tag_name: "another-tag", draft: false };
+  const draft = { tag_name: apiTag, draft: true };
+  const full = Array(100).fill(other);
+  assert.equal(await releaseLookup([releaseRef, 404], [releasePage(1), 200, [other]]), "absent");
+  assert.equal(await releaseLookup([releaseRef, 404], [releasePage(1), 200, [draft]]), "draft");
+  assert.equal(await releaseLookup([releaseRef, 404], [releasePage(1), 200, full], [releasePage(2), 200, [draft]]), "draft");
+  const pages = Array.from({ length: 100 }, (_, i) => [releasePage(i + 1), 200, full]);
+  await assert.rejects(releaseLookup([releaseRef, 404], ...pages), /pagination limit exceeded/);
+});
+
+test("only a missing ref is an absent tag; failed or invalid peeling stops the release", async () => {
+  assert.equal(await tagLookup([tagRef, 404]), null);
+  await assert.rejects(tagLookup([tagRef, 500]), /HTTP 500/);
+  await assert.rejects(tagLookup([tagRef, 200]), /no object for the tag/);
+  await assert.rejects(tagLookup([tagRef, 200, tagObject("tree", sha)]), /does not resolve to a commit/);
+  const annotation = [tagRef, 200, tagObject("tag", annotated)];
+  await assert.rejects(tagLookup(annotation, [`/git/tags/${annotated}`, 404]), /HTTP 404/);
+  const loop = [`/git/tags/${annotated}`, 200, tagObject("tag", annotated)];
+  await assert.rejects(tagLookup(annotation, ...Array(8).fill(loop)), /does not resolve to a commit/);
+});
+
+test("a lightweight or annotated tag peels to the commit being built", async () => {
+  const nested = "f".repeat(40);
+  const commit = tagObject("commit", sha);
+  assert.equal(await tagLookup([tagRef, 200, commit]), sha);
+  assert.equal(await tagLookup(
+    [tagRef, 200, tagObject("tag", annotated)],
+    [`/git/tags/${annotated}`, 200, tagObject("tag", nested)],
+    [`/git/tags/${nested}`, 200, commit],
+  ), sha);
   assert.match(tagFault("v1.2.3", "d".repeat(40), sha), /already points at d{40}, not c{40}/);
   assert.equal(tagFault("v1.2.3", sha, sha), null);
   assert.equal(tagFault("v1.2.3", null, sha), null);
 });
 
-function runPreflight(t, { release, tag = null, version = sharedVersion(), backendImage = "", browserImage = "", ref = "commit" }) {
-  const annotated = "e".repeat(40);
-  const { path } = fakeBin(t, {
-    gh: `
-case "$1 $2" in
-  'release view') ${release === null ? 'echo "release not found" >&2; exit 1' : `echo '{"isDraft":${release}}'`} ;;
-  'api repos/madebywelch/guaca/git/ref/tags/'*) ${tag === null ? 'echo "gh: Not Found (HTTP 404)" >&2; exit 1' : ref === "tag" ? `echo '{"object":{"type":"tag","sha":"${annotated}"}}'` : `echo '{"object":{"type":"commit","sha":"${tag}"}}'`} ;;
-  'api repos/madebywelch/guaca/git/tags/${annotated}') echo '{"object":{"type":"commit","sha":"${tag}"}}' ;;
-  *) echo "unexpected gh $*" >&2; exit 2 ;;
-esac
-`,
+const execute = promisify(execFile);
+
+async function githubCli(args, replies, env = {}) {
+  const server = createServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${env.GH_TOKEN || token}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    const [status, body = {}] = replies[req.url.replace(`/repos/${repo}/`, "/")] ?? [500];
+    res.writeHead(status).end(JSON.stringify(body));
   });
-  return cli(["preflight"], { PATH: path, VERSION: version, BACKEND_IMAGE: backendImage, BROWSER_IMAGE: browserImage, GITHUB_REPOSITORY: "madebywelch/guaca", GITHUB_SHA: sha });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const run = await execute(process.execPath, [script, ...args], {
+      env: { PATH: "", GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_REPOSITORY: repo, GITHUB_TOKEN: token, ...env },
+    });
+    return { ...run, status: 0 };
+  } catch (error) {
+    return { stdout: error.stdout, stderr: error.stderr, status: error.code };
+  } finally {
+    server.close();
+  }
 }
 
-test("preflight stops before building anything for a live release, a moved tag or a bad input", (t) => {
-  assert.equal(runPreflight(t, { release: false }).status, 1);
-  const moved = runPreflight(t, { release: null, tag: "d".repeat(40) });
-  assert.equal(moved.status, 1);
-  assert.match(moved.stderr, /already points at/);
-  assert.equal(runPreflight(t, { release: null, tag: "d".repeat(40), ref: "tag" }).status, 1);
-  assert.equal(runPreflight(t, { release: null, version: "99.0.0" }).status, 1);
-  assert.equal(runPreflight(t, { release: null, backendImage: backend }).status, 1);
+function runPreflight({ release, tag = null, version = sharedVersion(), backendImage = "", browserImage = "", ref = "commit" }) {
+  const name = `v${version}`;
+  return githubCli(["preflight"], {
+    [`/releases/tags/${name}`]: [release === false ? 200 : 404],
+    [releasePage(1)]: [200, release === null ? [] : [{ tag_name: name, draft: release }]],
+    [`/git/ref/tags/${name}`]: tag === null ? [404] : [200, tagObject(ref, ref === "tag" ? annotated : tag)],
+    [`/git/tags/${annotated}`]: [200, tagObject("commit", tag)],
+  }, { VERSION: version, BACKEND_IMAGE: backendImage, BROWSER_IMAGE: browserImage, GITHUB_SHA: sha, GH_TOKEN: "preflight-token" });
+}
+
+test("preflight stops before building anything for a live release, a moved tag or a bad input", async () => {
+  const live = await runPreflight({ release: false });
+  assert.equal(live.status, 1);
+  assert.match(live.stderr, published);
+  for (const ref of ["commit", "tag"]) {
+    const moved = await runPreflight({ release: null, tag: "d".repeat(40), ref });
+    assert.equal(moved.status, 1);
+    assert.match(moved.stderr, /already points at/);
+  }
+  assert.equal((await runPreflight({ release: null, version: "99.0.0" })).status, 1);
+  assert.equal((await runPreflight({ release: null, backendImage: backend })).status, 1);
 });
 
-test("preflight writes the plan for a new release or a draft whose tag is this commit", (t) => {
+test("preflight writes the plan without gh for a new release or a draft whose tag is this commit", async () => {
   const version = sharedVersion();
-  const fresh = runPreflight(t, { release: null });
+  const fresh = await runPreflight({ release: null });
   assert.equal(fresh.status, 0, fresh.stderr);
   assert.equal(fresh.stdout, `build_images=true\nbackend_image=\nbrowser_image=\nversion=${version}\ntag=v${version}\n`);
-  const draft = runPreflight(t, { release: true, tag: sha, ref: "tag", backendImage: backend, browserImage: browser });
+  const draft = await runPreflight({ release: true, tag: sha, ref: "tag", backendImage: backend, browserImage: browser });
   assert.equal(draft.status, 0, draft.stderr);
   assert.equal(draft.stdout, `build_images=false\nbackend_image=${backend}\nbrowser_image=${browser}\nversion=${version}\ntag=v${version}\n`);
 });
 
-test("the upload step re-reads the release and refuses a published one", (t) => {
-  const { path } = fakeBin(t, { gh: `echo '{"isDraft":false}'` });
-  const run = cli(["release-state", "v1.2.3"], { PATH: path, GITHUB_REPOSITORY: "madebywelch/guaca" });
+test("the upload step re-reads the release and refuses a published one", async () => {
+  const run = await githubCli(["release-state", "v1.2.3"], { "/releases/tags/v1.2.3": [200] });
   assert.equal(run.status, 1);
+  assert.match(run.stderr, published);
   assert.equal(run.stdout, "");
 });
 
@@ -412,6 +493,7 @@ test("the temporary keychain is the only place the certificate lives, and it is 
     /security create-keychain -p "\$password" "\$KEYCHAIN"/,
     /security set-keychain-settings -lut 21600 "\$KEYCHAIN"/,
     /security unlock-keychain -p "\$password" "\$KEYCHAIN"/,
+    /printf '%s' "\$APPLE_CERTIFICATE_BASE64" \| tr -d '\[:space:\]' \| base64 --decode > "\$RUNNER_TEMP\/cert\.p12"/,
     /security import "\$RUNNER_TEMP\/cert\.p12" -k "\$KEYCHAIN" -f pkcs12 -P "\$APPLE_CERTIFICATE_PASSWORD"/,
     /security set-key-partition-list -S apple-tool:,apple: -s -k "\$password" "\$KEYCHAIN"/,
     /security list-keychains -d user -s "\$KEYCHAIN" "\$\{existing\[@\]\}"/,
@@ -468,6 +550,7 @@ test("the draft carries the four assets, is checked like a release, and only sma
   assert.match(mac, /echo "GUACA_DMG=\$RUNNER_TEMP\/guaca-release\/Guaca_\$\{VERSION\}_universal\.dmg"/);
   const manifest = runOf(stepNamed(mac, "Sign the release manifest"));
   assert.match(manifest, /key="\$RUNNER_TEMP\/release-signing-key\.pem"/);
+  assert.match(manifest, /printf '%s\\n' "\$\{SIGNING_KEY\/\/\$'\\r'\/\}" > "\$key"/);
   assert.match(manifest, /chmod 600 "\$key"/);
   assert.match(manifest, /GUACA_RELEASE_SIGNING_KEY="\$key" node scripts\/release-manifest\.mjs "\$OUT\/guaca-release\.json"/);
   assert.match(manifest, /node scripts\/release-macos\.mjs verify-manifest "\$OUT"/);

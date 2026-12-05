@@ -36,25 +36,56 @@ export function missingSecrets(env) {
   return SECRETS.filter((name) => !env[name]);
 }
 
-export function releaseState({ status, stdout = "", stderr = "" }) {
-  if (status !== 0) {
-    if (/release not found/i.test(stderr)) return "absent";
-    throw new Error(`Could not read the release: ${stderr.trim() || `gh exited ${status}`}`);
-  }
-  const { isDraft } = JSON.parse(stdout);
-  if (isDraft === false) throw new Error("The release is already published. Prepare a new version instead of replacing a live release.");
-  if (isDraft !== true) throw new Error("gh named no draft state for the release.");
-  return "draft";
+async function githubGet(repo, path, token, apiUrl, fetcher, allowMissing = false) {
+  if (!repo || !token) throw new Error("Set GITHUB_REPOSITORY and GH_TOKEN or GITHUB_TOKEN before looking up the release.");
+  const response = await fetcher(`${apiUrl}/repos/${repo}${path}`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "guaca-release-macos",
+    },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (response.status !== 200 && !(allowMissing && response.status === 404)) throw new Error(`GET ${path} returned HTTP ${response.status}.`);
+  return response;
 }
 
-export function refOf({ status, stdout = "", stderr = "" }) {
-  if (status !== 0) {
-    if (/HTTP 404|Not Found/i.test(stderr)) return null;
-    throw new Error(`Could not read the tag: ${stderr.trim() || `gh exited ${status}`}`);
+export async function fetchReleaseState(repo, tag, token, apiUrl, fetcher = fetch) {
+  const published = "The release is already published. Prepare a new version instead of replacing a live release.";
+  const release = await githubGet(repo, `/releases/tags/${encodeURIComponent(tag)}`, token, apiUrl, fetcher, true);
+  if (release.status === 200) throw new Error(published);
+  for (let page = 1; page <= 100; page += 1) {
+    const response = await githubGet(repo, `/releases?per_page=100&page=${page}`, token, apiUrl, fetcher);
+    const entries = await response.json();
+    if (!Array.isArray(entries)) throw new Error("GitHub returned an invalid release list.");
+    const entry = entries.find((entry) => entry.tag_name === tag);
+    if (entry) {
+      if (entry.draft === false) throw new Error(published);
+      if (entry.draft !== true) throw new Error("GitHub named no draft state for the release.");
+      return "draft";
+    }
+    if (entries.length < 100) return "absent";
   }
-  const { object } = JSON.parse(stdout);
-  if (!object || !/^[a-f0-9]{40}$/.test(object.sha ?? "")) throw new Error("gh named no object for the tag.");
-  return { type: object.type, sha: object.sha };
+  throw new Error("GitHub release pagination limit exceeded; the release state is unknown.");
+}
+
+async function tagObject(response) {
+  const { object } = await response.json();
+  if (!object || !/^[a-f0-9]{40}$/.test(object.sha ?? "")) throw new Error("GitHub named no object for the tag.");
+  return object;
+}
+
+export async function fetchPeeledTag(repo, tag, token, apiUrl, fetcher = fetch) {
+  const ref = await githubGet(repo, `/git/ref/tags/${encodeURIComponent(tag)}`, token, apiUrl, fetcher, true);
+  if (ref.status === 404) return null;
+  let object = await tagObject(ref);
+  for (let depth = 0; object.type === "tag" && depth < 8; depth += 1) {
+    object = await tagObject(await githubGet(repo, `/git/tags/${object.sha}`, token, apiUrl, fetcher));
+  }
+  if (object.type !== "commit") throw new Error(`The tag ${tag} does not resolve to a commit.`);
+  return object.sha;
 }
 
 export function tagFault(tag, peeled, sha) {
@@ -129,17 +160,6 @@ function run(command, args, options = {}) {
   return result;
 }
 
-function gh(...args) {
-  return run("gh", args);
-}
-
-export function peeledTag(repo, tag) {
-  let ref = refOf(gh("api", `repos/${repo}/git/ref/tags/${tag}`));
-  for (let depth = 0; ref && ref.type === "tag" && depth < 8; depth += 1) ref = refOf(gh("api", `repos/${repo}/git/tags/${ref.sha}`));
-  if (ref && ref.type !== "commit") throw new Error(`The tag ${tag} does not resolve to a commit.`);
-  return ref ? ref.sha : null;
-}
-
 function notarize(file, out, env) {
   const credentials = ["--apple-id", env.APPLE_ID, "--password", env.APPLE_APP_SPECIFIC_PASSWORD, "--team-id", env.APPLE_TEAM_ID];
   const submit = (...extra) => run("xcrun", ["notarytool", "submit", file, ...credentials, "--no-progress", "--output-format", "json", "--wait", "--timeout", "20m", ...extra], { stdio: ["ignore", "pipe", "inherit"] });
@@ -162,13 +182,16 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const running = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 async function main([command, ...args], env) {
+  const repo = env.GITHUB_REPOSITORY;
+  const token = env.GH_TOKEN || env.GITHUB_TOKEN;
+  const apiUrl = env.GITHUB_API_URL || "https://api.github.com";
   switch (command) {
     case "preflight": {
       const version = releaseVersion(env.VERSION, sharedVersion());
       const plan = imagePlan(env.BACKEND_IMAGE, env.BROWSER_IMAGE);
       const tag = `v${version}`;
-      const state = releaseState(gh("release", "view", tag, "--repo", env.GITHUB_REPOSITORY, "--json", "isDraft"));
-      const fault = tagFault(tag, peeledTag(env.GITHUB_REPOSITORY, tag), env.GITHUB_SHA);
+      const state = await fetchReleaseState(repo, tag, token, apiUrl);
+      const fault = tagFault(tag, await fetchPeeledTag(repo, tag, token, apiUrl), env.GITHUB_SHA);
       if (fault) throw new Error(fault);
       console.error(`${tag}: release ${state}; ${plan.build_images === "true" ? "building both images" : "using the given images"}.`);
       for (const [key, value] of Object.entries({ ...plan, version, tag })) console.log(`${key}=${value}`);
@@ -188,7 +211,7 @@ async function main([command, ...args], env) {
       return;
     }
     case "release-state": {
-      console.log(releaseState(gh("release", "view", args[0], "--repo", env.GITHUB_REPOSITORY, "--json", "isDraft")));
+      console.log(await fetchReleaseState(repo, args[0], token, apiUrl));
       return;
     }
     case "notarize": {

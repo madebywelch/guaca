@@ -166,7 +166,7 @@ jobs:
         run: |
           password=$(openssl rand -hex 32)
           echo "::add-mask::$password"
-          printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security create-keychain -p "$password" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$password" "$KEYCHAIN"
@@ -262,7 +262,7 @@ jobs:
           SIGNING_KEY: ${{ secrets.GUACA_RELEASE_SIGNING_KEY }}
         run: |
           key="$RUNNER_TEMP/release-signing-key.pem"
-          ( umask 077; printf '%s\n' "$SIGNING_KEY" > "$key" )
+          ( umask 077; printf '%s\n' "${SIGNING_KEY//$'\r'/}" > "$key" )
           chmod 600 "$key"
           GUACA_RELEASE_SIGNING_KEY="$key" node scripts/release-manifest.mjs "$OUT/guaca-release.json"
           rm -f "$key"
