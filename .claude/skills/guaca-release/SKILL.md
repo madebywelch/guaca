@@ -26,6 +26,11 @@ before following the relative documentation link.
 
 ## Build and verify
 
+Prefer the `release macOS` workflow on `main` (see *Release with GitHub Actions*
+in the release procedure): it builds, signs, notarizes, staples, verifies and
+uploads the draft, and never publishes. Follow the steps below by hand only for
+a local build or a repair, and still do the second-Mac check before publishing.
+
 Use a clean detached worktree at the recorded full SHA. Run `scripts/ci.sh` and
 relevant live checks for changed integrations; record real results. Build the
 universal app (`--bundles app` only, since Tauri's disk image step drives

@@ -1,0 +1,339 @@
+name: release macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable X.Y.Z version that package.json carries on main
+        required: true
+        type: string
+      backend_image:
+        description: guacad image pinned by digest from a release image run, or blank to build both images
+        required: false
+        type: string
+        default: ""
+      browser_image:
+        description: browser image pinned by digest from the same run, or blank to build both images
+        required: false
+        type: string
+        default: ""
+      notes:
+        description: Release notes in Markdown, or blank for the default notes
+        required: false
+        type: string
+        default: ""
+
+concurrency:
+  group: release-macos-${{ inputs.version }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  preflight:
+    runs-on: [self-hosted, ring0, small]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      build_images: ${{ steps.plan.outputs.build_images }}
+      backend_image: ${{ steps.plan.outputs.backend_image }}
+      browser_image: ${{ steps.plan.outputs.browser_image }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: Release only from main
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::A macOS release is built only from refs/heads/main, not $GITHUB_REF."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Check the version, the images, the release and its tag
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          BACKEND_IMAGE: ${{ inputs.backend_image }}
+          BROWSER_IMAGE: ${{ inputs.browser_image }}
+        run: node scripts/release-macos.mjs preflight >> "$GITHUB_OUTPUT"
+
+  images:
+    needs: preflight
+    if: needs.preflight.outputs.build_images == 'true'
+    uses: ./.github/workflows/release-image.yml
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+    permissions:
+      contents: read
+      packages: write
+
+  macos:
+    needs: [preflight, images]
+    if: always() && needs.preflight.result == 'success' && (needs.images.result == 'success' || needs.images.result == 'skipped')
+    environment: release
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      APPLE_SIGNING_IDENTITY: "Developer ID Application: Robert Welch (LN79XLHFLT)"
+      APPLE_TEAM_ID: LN79XLHFLT
+      VERSION: ${{ needs.preflight.outputs.version }}
+      TAG: ${{ needs.preflight.outputs.tag }}
+      GUACA_BACKEND_IMAGE: ${{ needs.images.outputs.backend_image || needs.preflight.outputs.backend_image }}
+      GUACA_BROWSER_IMAGE: ${{ needs.images.outputs.browser_image || needs.preflight.outputs.browser_image }}
+    steps:
+      - name: Release only from main
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::A macOS release is built only from refs/heads/main, not $GITHUB_REF."
+            exit 1
+          fi
+          {
+            echo "OUT=$RUNNER_TEMP/guaca-release"
+            echo "KEYCHAIN=$RUNNER_TEMP/guaca-signing.keychain-db"
+            echo "GUACA_APP=$GITHUB_WORKSPACE/src-tauri/target/universal-apple-darwin/release/bundle/macos/Guaca.app"
+            echo "GUACA_DMG=$RUNNER_TEMP/guaca-release/Guaca_${VERSION}_universal.dmg"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/guaca-release"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start from a clean checkout
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            echo "::error::The checkout is not clean."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Check that both images pull anonymously for both architectures
+        run: node scripts/release-macos.mjs images
+
+      - name: Check the release environment's secrets
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          GUACA_RELEASE_SIGNING_KEY: ${{ secrets.GUACA_RELEASE_SIGNING_KEY }}
+        run: node scripts/release-macos.mjs secrets
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Install Rust for both Mac architectures
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      - name: Check the packaging, the manifest and the notification actions
+        run: |
+          python3 scripts/package-dmg.test.py
+          node --test scripts/release-manifest.test.mjs
+          python3 scripts/test-notification-actions.py
+
+      - name: Import the signing certificate into a temporary keychain
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$password" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -f pkcs12 -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$KEYCHAIN" > /dev/null
+          existing=()
+          while IFS= read -r line; do
+            line=${line#"${line%%[![:space:]]*}"}
+            line=${line#\"}
+            existing+=("${line%\"}")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN" "${existing[@]}"
+          if ! security find-identity -v -p codesigning "$KEYCHAIN" | grep -qF "\"$APPLE_SIGNING_IDENTITY\""; then
+            echo "::error::The certificate in APPLE_CERTIFICATE_BASE64 holds no valid $APPLE_SIGNING_IDENTITY identity."
+            exit 1
+          fi
+
+      - name: Build the universal app
+        env:
+          GUACA_RELEASE: "1"
+          GUACA_COMMIT: ${{ github.sha }}
+        run: pnpm tauri build --target universal-apple-darwin --bundles app -- --locked
+
+      - name: Verify the app's signature and architectures
+        run: |
+          codesign --verify --deep --strict --all-architectures --verbose=2 "$GUACA_APP"
+          codesign --display --verbose=4 "$GUACA_APP" 2> "$RUNNER_TEMP/codesign-app.txt"
+          cat "$RUNNER_TEMP/codesign-app.txt"
+          grep -qx "TeamIdentifier=$APPLE_TEAM_ID" "$RUNNER_TEMP/codesign-app.txt"
+          grep -qx "Authority=$APPLE_SIGNING_IDENTITY" "$RUNNER_TEMP/codesign-app.txt"
+          grep -qE '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' "$RUNNER_TEMP/codesign-app.txt"
+          grep -q '^Timestamp=' "$RUNNER_TEMP/codesign-app.txt"
+          archs=$(lipo -archs "$GUACA_APP/Contents/MacOS/guac")
+          [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
+
+      - name: Notarize and staple the app
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          ditto -c -k --keepParent "$GUACA_APP" "$OUT/Guaca.app.zip"
+          node scripts/release-macos.mjs notarize "$OUT/Guaca.app.zip" "$OUT/notary-app.json"
+          rm -f "$OUT/Guaca.app.zip"
+          xcrun stapler staple "$GUACA_APP"
+          xcrun stapler validate "$GUACA_APP"
+
+      - name: Package the stapled app
+        run: python3 scripts/package-dmg.py "$GUACA_APP" "$GUACA_DMG"
+
+      - name: Sign the disk image
+        run: |
+          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" --keychain "$KEYCHAIN" "$GUACA_DMG"
+          codesign --verify --verbose=2 "$GUACA_DMG"
+          hdiutil verify "$GUACA_DMG"
+
+      - name: Notarize and staple the disk image
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          node scripts/release-macos.mjs notarize "$GUACA_DMG" "$OUT/notary-dmg.json"
+          xcrun stapler staple "$GUACA_DMG"
+          xcrun stapler validate "$GUACA_DMG"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$GUACA_DMG"
+
+      - name: Check the app inside the final disk image
+        run: |
+          mount=$(mktemp -d "$RUNNER_TEMP/guaca-mount.XXXXXX")
+          trap 'hdiutil detach "$mount" > /dev/null 2>&1 || true' EXIT
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$GUACA_DMG"
+          ls -la "$mount"
+          [ -f "$mount/.DS_Store" ]
+          xcrun stapler validate "$mount/Guaca.app"
+          codesign --verify --deep --strict --all-architectures --verbose=2 "$mount/Guaca.app"
+          archs=$(lipo -archs "$mount/Guaca.app/Contents/MacOS/guac")
+          [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
+          spctl --assess --type execute --verbose=2 "$mount/Guaca.app"
+          xcrun syspolicy_check distribution "$mount/Guaca.app"
+          cmp "$GUACA_APP/Contents/MacOS/guac" "$mount/Guaca.app/Contents/MacOS/guac"
+          hdiutil detach "$mount"
+          trap - EXIT
+
+      - name: Write the checksum
+        run: |
+          cd "$OUT"
+          name=$(basename "$GUACA_DMG")
+          shasum -a 256 "$name" > "$name.sha256"
+          shasum -a 256 -c "$name.sha256"
+
+      - name: Sign the release manifest
+        env:
+          SIGNING_KEY: ${{ secrets.GUACA_RELEASE_SIGNING_KEY }}
+        run: |
+          key="$RUNNER_TEMP/release-signing-key.pem"
+          ( umask 077; printf '%s\n' "${SIGNING_KEY//$'\r'/}" > "$key" )
+          chmod 600 "$key"
+          GUACA_RELEASE_SIGNING_KEY="$key" node scripts/release-manifest.mjs "$OUT/guaca-release.json"
+          rm -f "$key"
+          node scripts/release-macos.mjs verify-manifest "$OUT"
+
+      - name: Create or refresh the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          if [ -n "$NOTES" ]; then
+            printf '%s\n' "$NOTES" > "$notes"
+          else
+            node scripts/release-macos.mjs notes > "$notes"
+          fi
+          assets=("$GUACA_DMG" "$GUACA_DMG.sha256" "$OUT/guaca-release.json" "$OUT/guaca-release.json.sig")
+          state=$(node scripts/release-macos.mjs release-state "$TAG")
+          if [ "$state" = absent ]; then
+            gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --draft \
+              --target "$GITHUB_SHA" --title "Guaca v$VERSION" --notes-file "$notes"
+          else
+            gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
+              --target "$GITHUB_SHA" --title "Guaca v$VERSION" --notes-file "$notes"
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,url,assets \
+            --jq '"draft=\(.isDraft) \(.url)", (.assets[] | "\(.name) \(.size)")'
+
+      - name: Check the draft the way a release is checked before publishing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          report=$(node scripts/release-manifest.mjs --check "$TAG")
+          printf '%s\n' "$report"
+          if ! grep -qxF "Backend image: $GUACA_BACKEND_IMAGE" <<< "$report"; then
+            echo "::error::The draft's manifest does not pin $GUACA_BACKEND_IMAGE."
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-macos-${{ needs.preflight.outputs.version }}-evidence
+          path: |
+            ${{ runner.temp }}/guaca-release/*.sha256
+            ${{ runner.temp }}/guaca-release/guaca-release.json
+            ${{ runner.temp }}/guaca-release/guaca-release.json.sig
+            ${{ runner.temp }}/guaca-release/notary-app.json
+            ${{ runner.temp }}/guaca-release/notary-dmg.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Summarize the draft
+        run: |
+          {
+            echo "### Guaca $TAG draft"
+            echo
+            echo "- Source commit: \`$GITHUB_SHA\`"
+            echo "- Backend image: \`$GUACA_BACKEND_IMAGE\`"
+            echo "- Browser image: \`$GUACA_BROWSER_IMAGE\`"
+            echo "- Disk image SHA-256: \`$(cut -d' ' -f1 "$GUACA_DMG.sha256")\`"
+            echo "- App notarization: \`$(jq -r .id "$OUT/notary-app.json")\`"
+            echo "- Disk image notarization: \`$(jq -r .id "$OUT/notary-dmg.json")\`"
+            echo
+            echo "Check the download on a second Mac before publishing; see docs/RELEASING.md."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the keychain and every secret file
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN:-}" ] && [ -e "$KEYCHAIN" ]; then
+            security delete-keychain "$KEYCHAIN"
+          fi
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/release-signing-key.pem" "${OUT:-$RUNNER_TEMP/guaca-release}/Guaca.app.zip"
