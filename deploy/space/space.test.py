@@ -16,9 +16,14 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import Mock, call, patch
 from urllib.parse import parse_qs, urlparse
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import prove
+
 REPO = HERE.parent.parent
 SCRIPT = HERE / "space.sh"
 FLY_TOKEN = "fly-test-token-" + "9" * 24
@@ -807,13 +812,105 @@ def help_lists_every_setting() -> None:
     check("--help lists every setting the script reads", not missing, missing)
 
 
+def the_proof_uses_the_fly_health_grace_period() -> None:
+    config = prove.machine_config()
+    check("the dry-run config gives /health ten seconds of grace", prove.health_grace_seconds(config) == 10.0)
+    host = prove.SpaceHost("guacad:test", config, HERE)
+    host.healthy_after = 12.5
+    world = Mock(host=host)
+    prove.check_startup(world)
+    config["services"][0]["checks"][0]["grace_period"] = "12.5s"
+    prove.check_startup(world)
+    prove.check_startup(world, replaced=True)
+    check("the configured grace period determines both startup checks",
+          world.check.call_args_list == [
+              call("the space answered /health within 10s of starting", False, observed=12.5, stop=False),
+              call("the space answered /health within 12.5s of starting", True, observed=12.5, stop=False),
+              call("the replaced container answered /health within 12.5s", True, observed=12.5, stop=False),
+          ], world.check.call_args_list)
+    del config["services"][0]["checks"][0]["grace_period"]
+    try:
+        prove.health_grace_seconds(config)
+        refused = ""
+    except prove.Failed as error:
+        refused = str(error)
+    check("a missing health grace period is reported by name", "grace_period" in refused, refused)
+
+
+def startup_excludes_container_creation_and_network_attachment() -> None:
+    config = prove.machine_config()
+    host = prove.SpaceHost("guacad:test", config, HERE)
+    host.browser_network = "browser-net"
+    now = 0.0
+
+    def docker(*args: str, **_: object) -> str:
+        nonlocal now
+        now += {"create": 20, "network": 15, "start": 0.5, "port": 0.25}[args[0]]
+        return "127.0.0.1:49999" if args[0] == "port" else ""
+
+    def health() -> bytes:
+        nonlocal now
+        now += 0.25
+        return b'{"status": "ok"}'
+
+    with (patch.object(prove, "docker", side_effect=docker) as commands,
+          patch.object(prove.time, "monotonic", lambda: now),
+          patch.object(prove, "network_settled") as settled,
+          patch.object(prove.http.client, "HTTPConnection") as connect):
+        connection = connect.return_value
+        answer = connection.getresponse.return_value.__enter__.return_value
+        answer.status = 200
+        answer.read.side_effect = health
+        host.start()
+
+    create, network, start, port = [entry.args for entry in commands.call_args_list]
+    check("the container is created and connected to the browser network before Docker starts it and publishes its port",
+          create[:3] == ("create", "--name", host.container) and "-d" not in create
+          and (network, start, port) == (("network", "connect", host.browser_network, host.container),
+                                       ("start", host.container), ("port", host.container, "8787/tcp")),
+          [create, network, start, port])
+    check("docker create receives the space's token through its environment",
+          "GUACA_TOKEN" in create and commands.call_args_list[0].kwargs["env"]["GUACA_TOKEN"] == host.token)
+    check("startup timing includes start, port lookup, and health but excludes create and network connect",
+          host.healthy_after == 1.0 and now == 36.0, host.healthy_after)
+    check("a healthy response needs only a direct HTTP request, without Docker inspect",
+          connect.call_args_list == [call("127.0.0.1", 49999, timeout=1)]
+          and connection.request.call_args_list == [call("GET", "/health")])
+    settled.assert_called_once_with()
+
+
+def a_failed_health_probe_reports_a_container_exit_without_its_token() -> None:
+    host = prove.SpaceHost("guacad:test", prove.machine_config(without_browser=True), HERE)
+    for exits_before_port in (False, True):
+        def docker(cmd: str, *_: str, **__: object) -> str:
+            if cmd == "port" and exits_before_port:
+                raise prove.Failed("no public port published")
+            return {"port": "127.0.0.1:49999", "inspect": "false"}.get(cmd, "")
+
+        with (patch.object(prove, "docker", side_effect=docker) as commands,
+              patch.object(prove.http.client, "HTTPConnection") as connect,
+              patch.object(host, "logs", return_value=f"could not start with {host.token}") as logs):
+            request = connect.return_value.request
+            request.side_effect = ConnectionRefusedError
+            try:
+                host.start()
+                refused = ""
+            except prove.Failed as error:
+                refused = str(error)
+
+        failure = "Docker cannot find the port" if exits_before_port else "/health cannot be reached"
+        check(f"when {failure}, Docker inspect detects an exited container",
+              request.call_args_list == ([] if exits_before_port else [call("GET", "/health")])
+              and commands.call_args == call("inspect", "-f", "{{.State.Running}}", host.container))
+        logs.assert_called_once_with()
+        check("an exited container's failure includes its logs with the token redacted",
+              refused == "the container exited: could not start with <redacted>")
+
+
 LINK_LOCAL = "fe80000000000000a8bfe1fffea81730 {index:02x} 40 20 {flags:02x} {name:>8}"
 
 
 def the_proof_opens_no_page_while_the_network_changes() -> None:
-    sys.path.insert(0, str(HERE))
-    import prove
-
     settled = LINK_LOCAL.format(index=7, flags=0x80, name="veth1")
     tentative = LINK_LOCAL.format(index=7, flags=0xc0, name="veth1")
     failed = LINK_LOCAL.format(index=8, flags=0xc8, name="veth2")
@@ -829,7 +926,6 @@ def the_proof_opens_no_page_while_the_network_changes() -> None:
     readings = iter([tentative, tentative, settled])
     rest = settled
     seen: list[str] = []
-    calls: list[list[str]] = []
 
     def inet6(path: Path) -> str:
         if path != Path("/proc/net/if_inet6"):
@@ -838,24 +934,19 @@ def the_proof_opens_no_page_while_the_network_changes() -> None:
         return seen[-1]
 
     def docker(*args: str, **_: object) -> str:
-        calls.append(list(args))
-        return {"port": "127.0.0.1:49999", "inspect": "true"}.get(args[0], "")
-
-    def curl(*_: object, **__: object) -> subprocess.CompletedProcess:
-        return subprocess.CompletedProcess([], 0, stdout='{"status":"ok"}', stderr="")
+        return "127.0.0.1:49999" if args[0] == "port" else ""
 
     config = prove.machine_config(without_browser=True)
-    original, saved = prove.read_or_empty, (prove.docker, prove.subprocess.run, prove.SETTLED_WITHIN)
-    prove.read_or_empty, prove.docker, prove.subprocess.run = inet6, docker, curl
-    try:
+    original = prove.read_or_empty
+    with (patch.object(prove, "read_or_empty", inet6), patch.object(prove, "docker", docker),
+          patch.object(prove.SpaceHost, "health_answers", return_value=True)):
         with tempfile.TemporaryDirectory() as scratch:
             prove.SpaceHost("guacad:test", config, Path(scratch)).start()
         check("a started space is handed to a page only after its new link-local addresses settle",
               seen[-1:] == [settled] and tentative in seen, seen)
         readings = iter([])
         rest = tentative
-        prove.SETTLED_WITHIN = 0.3
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory() as scratch, patch.object(prove, "SETTLED_WITHIN", 0.3):
             try:
                 prove.SpaceHost("guacad:test", config, Path(scratch)).start()
                 refused = ""
@@ -864,9 +955,6 @@ def the_proof_opens_no_page_while_the_network_changes() -> None:
         check("a network that never settles fails the proof by name instead of opening a page",
               refused.startswith("the host's network interfaces finish configuring") and refused.endswith("veth1"),
               refused)
-    finally:
-        prove.read_or_empty = original
-        prove.docker, prove.subprocess.run, prove.SETTLED_WITHIN = saved
 
 
 def main() -> int:
@@ -875,6 +963,9 @@ def main() -> int:
             print(f"{tool} is not installed; this test needs it", file=sys.stderr)
             return 2
     help_lists_every_setting()
+    a_failed_health_probe_reports_a_container_exit_without_its_token()
+    startup_excludes_container_creation_and_network_attachment()
+    the_proof_uses_the_fly_health_grace_period()
     the_proof_opens_no_page_while_the_network_changes()
     with tempfile.TemporaryDirectory() as scratch:
         run = Run(Fly(), Path(scratch))

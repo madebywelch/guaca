@@ -13,12 +13,12 @@ and forwards the way Fly's proxy does, and headless Chromium resolves that name
 to it. The model is scripted on this machine and reached through a relay container
 on the space's network, so nothing is spent and no firewall rule is needed.
 
-It proves, in order: /health within HEALTHY_WITHIN seconds; a wrong token is
-refused at the front door; the invitation opens the main window over HTTPS with
-a Secure session cookie and a live event socket; the Mac app's calls and event
-socket from tauri://localhost are admitted with the token and refused without
-it; a first task finishes and is
-listed under For you; the token is never in the log; the Host panel says the
+It proves, in order: /health within the Fly health check's grace period after
+starting; a wrong token is refused at the front door; the invitation opens the
+main window over HTTPS with a Secure session cookie and a live event socket;
+the Mac app's calls and event socket from tauri://localhost are admitted with
+the token and refused without it; a first task finishes and is listed under
+For you; the token is never in the log; the Host panel says the
 space is updated for you and offers no update; the space's browser, run as
 `create` configures its Machine on a network holding only it and the host,
 gives an agent the page it asked for, cannot reach the host's port or volume,
@@ -52,7 +52,9 @@ so use it only on a throwaway space. --browser-only checks the browser and
 nothing else: no restart, no update, no change to the workspace.
 """
 
+import http.client
 import json
+import math
 import os
 import secrets
 import shlex
@@ -78,7 +80,7 @@ ORIGIN = f"https://{HOSTNAME}"
 STAND_IN = "ghcr.io/madebywelch/guaca/guacad@sha256:" + "0" * 64
 BROWSER_STAND_IN = "registry.fly.io/space-proof-browser@sha256:" + "0" * 64
 BROWSER_APP = f"{NAME}-browser"
-HEALTHY_WITHIN = 5
+HEALTH_PROBE_TIMEOUT = 1
 SETTLED_WITHIN = 30
 TENTATIVE = 0x40
 DAD_FAILED = 0x08
@@ -109,6 +111,18 @@ def machine_config(app: str = NAME, without_browser: bool = False) -> dict:
     start = lines.index(f"POST http://127.0.0.1:9/v1/apps/{app}/machines") + 2
     end = next(n for n in range(start, len(lines)) if not lines[n].startswith("  "))
     return json.loads("\n".join(line[2:] for line in lines[start:end]))["config"]
+
+
+def health_grace_seconds(config: dict) -> float:
+    try:
+        grace = config["services"][0]["checks"][0]["grace_period"]
+        if isinstance(grace, str) and grace.endswith("s"):
+            seconds = float(grace[:-1])
+            if math.isfinite(seconds) and seconds >= 0:
+                return seconds
+    except (KeyError, IndexError, TypeError, ValueError):
+        pass
+    raise Failed("space.sh create --dry-run must set services[0].checks[0].grace_period in seconds, such as '10s'.")
 
 
 DOOR = """
@@ -279,14 +293,14 @@ class SpaceHost:
     def invitation(self) -> str:
         return f"{ORIGIN}/#token={self.token}"
 
-    def run_args(self) -> list[str]:
+    def create_args(self) -> list[str]:
         config = self.config
         process = config["processes"][0]
         memory = config["guest"]["memory_mb"]
         swap = config.get("init", {}).get("swap_size_mb", 0)
         mount = config["mounts"][0]
         service = config["services"][0]
-        args = ["run", "-d", "--name", self.container, "--network", self.network, "--network-alias", "guacad",
+        args = ["create", "--name", self.container, "--network", self.network, "--network-alias", "guacad",
                 "--memory", f"{memory}m", "--memory-swap", f"{memory + swap}m",
                 "--user", process["user"], "--entrypoint", process["exec"][0],
                 "--stop-signal", config["stop_config"]["signal"],
@@ -298,22 +312,45 @@ class SpaceHost:
             args += ["--env", f"{key}={value}"]
         return args + [self.image, *process["exec"][1:]]
 
+    def health_answers(self) -> bool:
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=HEALTH_PROBE_TIMEOUT)
+        try:
+            connection.request("GET", "/health")
+            with connection.getresponse() as answer:
+                if answer.status != 200:
+                    return False
+                body = json.loads(answer.read())
+                return isinstance(body, dict) and body.get("status") == "ok"
+        except (OSError, http.client.HTTPException, ValueError):
+            return False
+        finally:
+            connection.close()
+
+    def ensure_running(self) -> None:
+        if docker("inspect", "-f", "{{.State.Running}}", self.container) != "true":
+            raise Failed("the container exited: " + redact(self.logs(), [self.token])[-600:])
+
     def start(self) -> None:
         self.starts += 1
-        began = time.monotonic()
-        docker(*self.run_args(), env={**os.environ, "GUACA_TOKEN": self.token})
+        docker(*self.create_args(), env={**os.environ, "GUACA_TOKEN": self.token})
         if self.browser_network:
             docker("network", "connect", self.browser_network, self.container)
         port = self.config["services"][0]["internal_port"]
-        self.port = int(docker("port", self.container, f"{port}/tcp").splitlines()[0].rsplit(":", 1)[1])
+        began = time.monotonic()
+        docker("start", self.container)
+        try:
+            published = docker("port", self.container, f"{port}/tcp")
+        except Failed:
+            self.ensure_running()
+            raise
+        self.port = int(published.splitlines()[0].rsplit(":", 1)[1])
         self.origin_direct = f"http://127.0.0.1:{self.port}"
 
         def answers() -> bool:
-            if docker("inspect", "-f", "{{.State.Running}}", self.container) != "true":
-                raise Failed("the container exited: " + redact(docker("logs", self.container, check=False), [self.token])[-600:])
-            done = subprocess.run(["curl", "-fsS", "--max-time", "1", f"{self.origin_direct}/health"],
-                                  capture_output=True, text=True)
-            return done.returncode == 0 and '"status":"ok"' in done.stdout
+            if self.health_answers():
+                return True
+            self.ensure_running()
+            return False
 
         until("the space answers /health", answers, 60, every=0.05)
         self.healthy_after = time.monotonic() - began
@@ -471,12 +508,19 @@ def start_space(w: SpaceWorld) -> None:
     scenario_firstplan(w)
 
 
+def check_startup(w: SpaceWorld, *, replaced: bool = False) -> None:
+    host = w.host
+    limit = health_grace_seconds(host.config)
+    what = (f"the replaced container answered /health within {limit:g}s" if replaced
+            else f"the space answered /health within {limit:g}s of starting")
+    w.check(what, host.healthy_after <= limit, observed=round(host.healthy_after, 2), stop=False)
+
+
 def prove(w: SpaceWorld) -> None:
     host = w.host
     config = host.config
     start_space(w)
-    w.check(f"the space answered /health within {HEALTHY_WITHIN}s of starting", host.healthy_after <= HEALTHY_WITHIN,
-            observed=round(host.healthy_after, 2), stop=False)
+    check_startup(w)
     user = docker("exec", host.container, "sh", "-c",
                   "for p in /proc/[0-9]*; do [ \"$(cat $p/comm 2>/dev/null)\" = guacad ] && stat -c %U $p && break; done")
     data_owner = docker("exec", host.container, "stat", "-c", "%U", config["mounts"][0]["path"])
@@ -549,8 +593,7 @@ def prove(w: SpaceWorld) -> None:
     w.check("after the container is replaced on the same volume, the work and the session are still there",
             agents_after == agents_before and still >= 2 and "#token" not in (w.ui.evaluate("location.href") or ""),
             observed={"agentsBefore": agents_before, "agentsAfter": agents_after, "outcomes": still}, shot=True)
-    w.check(f"the replaced container answered /health within {HEALTHY_WITHIN}s",
-            host.healthy_after <= HEALTHY_WITHIN, observed=round(host.healthy_after, 2), stop=False)
+    check_startup(w, replaced=True)
     w.check("the replaced container's log has no token either", host.token not in host.logs())
 
 
