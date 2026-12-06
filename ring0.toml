@@ -58,7 +58,8 @@ curl -fsS http://127.0.0.1:8787/health
 echo ""
 ACCESS_TOKEN=$(docker exec guacad cat /var/lib/guaca/config/token 2>/dev/null || true)
 if [ -n "$ACCESS_TOKEN" ]; then
-  echo "Guaca access key: $ACCESS_TOKEN"
+  echo "RING0_PREVIEW_HASH=#token=$ACCESS_TOKEN"
+  echo "RING0_APP_CREDENTIAL=Guaca host token=$ACCESS_TOKEN"
 fi
 '''
 port = 8787
