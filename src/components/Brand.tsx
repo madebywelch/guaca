@@ -1,4 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from "react";
+import twinOrbit from "../../design/wordmarks/twin-orbit.svg?raw";
 
 import { AgentAvatar } from "../avatars/AgentAvatar";
 import { ACCENTS } from "../avatars/catalog";
@@ -90,5 +91,38 @@ export function Brand({ waiting }: { waiting: boolean }) {
       </span>
       <span className="brand__name">guaca</span>
     </span>
+  );
+}
+
+function drawn(svg: string) {
+  const box = /viewBox="([^"]+)"/.exec(svg)?.[1] ?? "0 0 0 0";
+  const rings = [...svg.matchAll(/<path d="([^"]+)" stroke="[^"]+"\/>/g)].map((m) => m[1] ?? "");
+  const word = /<g fill="#[0-9a-f]+">([\s\S]*?)<\/g>/.exec(svg)?.[1] ?? "";
+  const letters = [...word.matchAll(/<path d="([^"]+)"\/>/g)].map((m) => m[1] ?? "");
+  return { box, rings, letters };
+}
+
+export const TWIN_ORBIT = drawn(twinOrbit);
+
+export function Wordmark() {
+  const [ink, orbit] = TWIN_ORBIT.rings;
+  return (
+    <svg
+      className="wordmark"
+      viewBox={TWIN_ORBIT.box}
+      role="img"
+      aria-label="guaca"
+      data-tauri-drag-region
+    >
+      <g className="wordmark__rings" fill="none" strokeWidth={32}>
+        <path className="wordmark__ink" d={ink} />
+        <path className="wordmark__orbit" d={orbit} />
+      </g>
+      <g className="wordmark__word">
+        {TWIN_ORBIT.letters.map((d) => (
+          <path key={d} d={d} />
+        ))}
+      </g>
+    </svg>
   );
 }

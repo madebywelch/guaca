@@ -82,6 +82,63 @@
   border-radius: var(--radius-card);
 }
 
+.task-map:has(> .handoff-marker) {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+}
+
+.task-map:has(> .handoff-marker) > :not(.handoff-marker, .task-map__summary) {
+  grid-column: 1 / -1;
+}
+
+.task-map:has(> .handoff-marker) .task-map__summary {
+  justify-content: flex-end;
+  padding-left: var(--space-3);
+}
+
+.handoff-marker {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  margin-left: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--type-support);
+  cursor: pointer;
+  transition: background var(--tempo-tap) var(--ease);
+}
+
+.handoff-marker:hover {
+  background: var(--control-tint);
+}
+
+.handoff-marker__faces {
+  display: inline-flex;
+  flex: none;
+}
+
+.handoff-marker__faces > * + * {
+  margin-left: calc(var(--space-3) * -1);
+}
+
+.handoff-marker__line {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.handoff-marker .icon {
+  flex: none;
+  color: var(--muted);
+}
+
 .task-map__summary strong {
   color: var(--text);
   font-size: var(--type-ui);

@@ -208,3 +208,66 @@ export function hostLabel(facts: {
   }
   return { text: `${where}${said}`, title, drift: said !== "" };
 }
+
+export interface Ring0 {
+  region: string | null;
+}
+
+const REGION = /^[a-z]{2}-[a-z]+(-\d+)?$/;
+
+export function ring0Of(origin: string | null | undefined): Ring0 | null {
+  if (!origin) return null;
+  let name: string;
+  try {
+    name = new URL(origin).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (name !== "ring0.run" && !name.endsWith(".ring0.run")) return null;
+  const region = name.split(".").find((part) => REGION.test(part)) ?? null;
+  return { region };
+}
+
+export type HostHealth = "healthy" | "checking" | "drift" | "unreachable";
+
+export interface HostPill {
+  name: string;
+  health: HostHealth;
+  word: string;
+  text: string;
+}
+
+const HEALTH_WORDS: Record<HostHealth, string> = {
+  healthy: "healthy",
+  checking: "checking",
+  drift: "other build",
+  unreachable: "unreachable",
+};
+
+export function hostPill(facts: {
+  place: Place;
+  origin: string | null;
+  link: "up" | "down";
+  health: Health | null;
+  error: string;
+  drift: string | null;
+  lastHeard?: number | null;
+}): HostPill {
+  const ring0 = ring0Of(facts.origin);
+  const name = ring0 ? (ring0.region ? `Ring0 · ${ring0.region}` : "Ring0") : PLACES[facts.place];
+  const health: HostHealth =
+    facts.link === "down" || (facts.error !== "" && !facts.health)
+      ? "unreachable"
+      : !facts.health
+        ? "checking"
+        : facts.drift !== null
+          ? "drift"
+          : "healthy";
+  const word =
+    health === "unreachable" && facts.link === "down" && facts.lastHeard != null
+      ? `last heard ${new Date(facts.lastHeard).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
+      : health === "drift" && facts.drift
+        ? facts.drift
+        : HEALTH_WORDS[health];
+  return { name, health, word, text: `${name} · ${word}` };
+}

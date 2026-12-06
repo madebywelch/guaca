@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { prefersDark, resolveSurface, watchSystemSurface } from "../lib/appearance";
 import { pageData } from "../lib/artifacts";
-import { COMMIT, VERSION } from "../lib/build";
 import { artifactUrl } from "../lib/files";
 import { useForYouCount } from "../lib/held";
-import { hostLabel, hostPlace } from "../lib/host";
 import { api } from "../lib/ipc";
 import { formatCombo } from "../lib/keybinds";
 import {
@@ -18,10 +16,8 @@ import {
 } from "../lib/menu";
 import { questions } from "../lib/questions";
 import { quickTitle } from "../lib/quick";
-import { skew } from "../lib/releases";
 import { useStore } from "../lib/store";
 import { useTouchScreen } from "../lib/touch";
-import { desktop } from "../lib/transport";
 import {
   type AgentId,
   type ArtifactRead,
@@ -33,7 +29,7 @@ import {
   type Widget,
 } from "../lib/types";
 import { type BarFace, type BarLook, barFace, barLook, dressed } from "../lib/widget";
-import { useHostState } from "./HostUpdates";
+import { HostPill } from "./HostPill";
 import { Icon } from "./Icon";
 import { type PopItem, PopMenu } from "./PopMenu";
 
@@ -48,11 +44,8 @@ export function StatusBar({ onOpen, onMessage, onGroups }: Props) {
   const setSettings = useStore((s) => s.setSettings);
   const agents = useStore((s) => s.agents);
   const groups = useStore((s) => s.groups);
-  const link = useStore((s) => s.link);
-  const lastHeard = useStore((s) => s.lastHeard);
   const showArtifacts = useStore((s) => s.showArtifacts);
   const waiting = useForYouCount();
-  const host = useHostState();
   const look = useBarLook();
   const touch = useTouchScreen();
   const [editing, setEditing] = useState(false);
@@ -63,16 +56,6 @@ export function StatusBar({ onOpen, onMessage, onGroups }: Props) {
   const empty = actions.length === 0 && widgets.length === 0;
   const nameOf = (id: AgentId) => agents.find((a) => a.id === id)?.name ?? "a deleted agent";
 
-  const drift = desktop
-    ? skew({ version: VERSION, commit: COMMIT }, host?.health ?? null)
-    : "unknown";
-  const label = hostLabel({
-    place: hostPlace(),
-    drift,
-    host: host?.health ?? null,
-    lastHeard: link === "down" ? lastHeard : null,
-  });
-  const flagged = label.drift || link === "down";
   const openHost = () => onOpen({ kind: "settings", section: "workspace" });
 
   const run = async (action: QuickAction) => {
@@ -119,7 +102,6 @@ export function StatusBar({ onOpen, onMessage, onGroups }: Props) {
       ...(touch
         ? []
         : [{ label: empty ? ADD_QUICK_ACTION : EDIT_QUICK_ACTIONS, run: () => setEditing(true) }]),
-      { label: label.text, title: label.title, run: openHost },
       ...(touch
         ? []
         : [
@@ -135,18 +117,7 @@ export function StatusBar({ onOpen, onMessage, onGroups }: Props) {
 
   return (
     <footer className="statusbar">
-      {flagged && (
-        <button
-          type="button"
-          className="statusbar__host"
-          data-drift={label.drift ? "" : undefined}
-          data-stale={link === "down" ? "" : undefined}
-          title={label.title}
-          onClick={openHost}
-        >
-          {label.text}
-        </button>
-      )}
+      <HostPill onSwitch={openHost} />
       {widgets.length > 0 && (
         <div className="statusbar__widgets" role="toolbar" aria-label="Pinned pages">
           {widgets.map((widget) => (

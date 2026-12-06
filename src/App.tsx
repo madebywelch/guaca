@@ -7,6 +7,7 @@ import { Artifacts } from "./components/Artifacts";
 import { Cafeteria } from "./components/Cafeteria";
 import { Calendar } from "./components/Calendar";
 import { type AgentView, ChannelView } from "./components/ChannelView";
+import { CollabPane } from "./components/CollabPane";
 import { CommandMenu } from "./components/CommandMenu";
 import { ConversationRoster } from "./components/ConversationRoster";
 import { ForYou } from "./components/ForYou";
@@ -21,6 +22,7 @@ import { StatusBar } from "./components/StatusBar";
 import { Toast } from "./components/Toast";
 import { TopBar, type WindowActionsProps } from "./components/TopBar";
 import { applyAppearance, watchSystemSurface } from "./lib/appearance";
+import { useCollab, useWide } from "./lib/collab";
 import { diagnostic } from "./lib/diagnostic";
 import { dismissing } from "./lib/dismiss";
 import { editingText, focusQuestion, focusWriting } from "./lib/focus";
@@ -107,6 +109,8 @@ export default function App() {
   const season = useContext(SeasonContext);
 
   const [agentView, setAgentView] = useState<AgentView>("conversation");
+  const wide = useWide();
+  const collabOpen = useCollab((s) => (wide ? s.open : s.peek));
   const [chosenQuestion, setChosenQuestion] = useState<string | null>(null);
   const [questionFocus, setQuestionFocus] = useState<{ agentId: AgentId; id: string } | null>(null);
 
@@ -525,11 +529,17 @@ export default function App() {
     </>
   );
 
+  const collab =
+    showRoster && !settingsPage && selected !== null && agentView === "conversation" && collabOpen
+      ? selected
+      : null;
+
   return (
     <div
       className="app"
       data-link={link === "down" ? "down" : undefined}
       data-roster={showRoster ? "" : undefined}
+      data-collab={collab ? (wide ? "wide" : "over") : undefined}
       data-page={settingsPage ? "settings" : selected === null ? "empty" : "agent"}
     >
       <TopBar
@@ -625,6 +635,8 @@ export default function App() {
           ) : null}
         </div>
       </main>
+
+      {collab && <CollabPane channel={collab} wide={wide} />}
 
       {chosenQuestion && !settingsPage && (
         <QuestionTray

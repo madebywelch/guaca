@@ -231,7 +231,7 @@ def check_framing(w: World, hero: bool) -> None:
                 height: innerHeight,
                 scale: devicePixelRatio,
                 roster: roster.map(row => [row.querySelector('.roster__name').textContent,
-                    [row.querySelector('.roster__status')?.textContent ?? (row.dataset.status === 'Idle' ? 'Idle' : null),
+                    [row.dataset.status,
                         row.querySelector('.avatar')?.getAttribute('data-mood')]]),
                 touch: matchMedia('(hover: none) and (pointer: coarse)').matches,
                 prompt: fits(summary, transcript) && summary.textContent === prompt,

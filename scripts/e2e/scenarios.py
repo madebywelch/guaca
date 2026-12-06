@@ -817,6 +817,7 @@ SETTINGS_PAGE = """
   return {
     navScrolls: nav.scrollHeight > nav.clientHeight,
     tabs: tabs.length,
+    groups: [...nav.querySelectorAll('.settings__group-name')].map((name) => name.textContent),
     tabsShown: tabs.filter((t) => { const [top, bottom] = box(t); return top >= 0 && bottom <= innerHeight; }).length,
     navTop: Math.round(nav.getBoundingClientRect().top),
     paneScrolls: pane.scrollHeight > pane.clientHeight,
@@ -886,6 +887,9 @@ def scenario_settings(w: World) -> None:
     w.check("at 1280x820 and 900x700 the section list shows all fourteen sections without scrolling",
             all(not f["navScrolls"] and f["tabs"] == 14 and f["tabsShown"] == 14 for f in fits.values()),
             observed=fits)
+    w.check("the fourteen sections sit under five groups: Agents, Host, Appearance, Notifications and About",
+            ui.evaluate(SETTINGS_PAGE)["groups"] == ["Agents", "Host", "Appearance", "Notifications", "About"],
+            observed=ui.evaluate(SETTINGS_PAGE)["groups"])
 
     ui.click("tab", "Appearance")
     w.wait("the Appearance pane is shown", lambda: ui.find("heading", "Appearance"))
@@ -1470,6 +1474,20 @@ def opens_remainder(d: dict, names: tuple[str, ...]) -> bool:
     return sorted(d["names"] + d["rest"]) == sorted(names) and not set(d["names"]) & set(d["rest"])
 
 
+HOST_WORDS = ("Host", "host", "healthy", "Healthy", "Ring0", "This Mac", "/health", "Last heard", "Switch")
+COLLAB_RAIL = """(() => {
+  const rail = document.querySelector('aside.collab');
+  if (!rail) return null;
+  return {
+    text: rail.innerText,
+    steps: rail.querySelectorAll('.collab__step').length,
+    words: [...rail.querySelectorAll('.collab__word')].map(word => word.innerText),
+    people: [...rail.querySelectorAll('.collab__person .collab__role')].map(role => role.innerText),
+    hostParts: rail.querySelectorAll('.host-dot, .host-pill, .host-pop, .statusbar__host').length,
+  };
+})()"""
+
+
 def scenario_handoff(w: World) -> None:
     analyst = threading.Event()
     never = threading.Event()
@@ -1645,6 +1663,40 @@ def scenario_handoff(w: World) -> None:
     ui.click("button", "Close")
     ui.click("button", "Hand-off complete", exact=False)
     w.wait("the opened hand-off folds again", lambda: not card_text(w))
+
+    rail = ui.evaluate(COLLAB_RAIL)
+    w.check("the Collaboration pane chains the hand-off to both colleagues and names who took part",
+            rail and rail["steps"] == 2 and all("answered" in step for step in rail["words"])
+            and rail["people"][:1] == ["Lead"] and len(rail["people"]) == 3,
+            observed=rail, shot=True)
+    w.check("the Collaboration pane holds no host information",
+            rail and not any(word in rail["text"] for word in HOST_WORDS) and not rail["hostParts"],
+            observed=rail and rail["text"])
+    ui.click("button", "Close Collaboration")
+    w.wait("the Collaboration pane closes", lambda: not ui.evaluate(COLLAB_RAIL))
+    ui.evaluate("document.querySelector('.pane__scroll .handoff-marker').click()")
+    w.wait("the hand-off marker brings the pane back", lambda: ui.evaluate(COLLAB_RAIL))
+    w.check("the one-line hand-off marker opens the Collaboration pane and puts the focus in it",
+            ui.evaluate("document.activeElement?.closest('.collab') !== null")
+            and ui.evaluate("document.querySelector('.pane__scroll .handoff-marker').innerText").count("\n") == 0,
+            observed=ui.evaluate("document.querySelector('.pane__scroll .handoff-marker').innerText"))
+    ui.evaluate("document.querySelector('.statusbar__host').click()")
+    w.wait("the host popover opens", lambda: ui.find("dialog", "Host"))
+    popover = ui.evaluate("""(() => {
+  const pill = document.querySelector('.statusbar__host').getBoundingClientRect();
+  const pop = document.querySelector('.host-pop').getBoundingClientRect();
+  const roster = document.querySelector('.roster').getBoundingClientRect();
+  return {text: document.querySelector('.host-pop').innerText, above: pop.bottom <= pill.top,
+          left: pop.left >= roster.left && pop.right <= roster.right,
+          inRail: Boolean(document.querySelector('.collab .host-pop, .collab .statusbar__host'))};
+})()""")
+    w.check("the host pill opens a popover above it, in the sidebar, with the host's health, version and Switch host",
+            popover["above"] and popover["left"] and not popover["inRail"]
+            and all(word in popover["text"] for word in ("Healthy", "/health", "Version", "Switch host"))
+            and "Ring0" not in popover["text"],
+            observed=popover)
+    ui.key("Escape")
+    w.wait("the host popover closes", lambda: not ui.find("dialog", "Host"))
 
     settled(w, 2)
     write(w, AGENT, ASK_AGAIN)
@@ -5388,6 +5440,10 @@ SCENARIOS: dict[str, Scenario] = {
         "the hand-off keeps to the six type roles, the control family and the radii in light and dark",
         "an agent opened mid-turn shows its status line without scrolling",
         "after the reply the hand-off folds to one line that says both answered",
+        "the Collaboration pane chains the hand-off to both colleagues and names who took part",
+        "the Collaboration pane holds no host information",
+        "the one-line hand-off marker opens the Collaboration pane and puts the focus in it",
+        "the host pill opens a popover above it, in the sidebar, with the host's health, version and Switch host",
         "a colleague's open message stays readable after the pinned task settles",
         "the folded line opens onto both answers",
         "opening a colleague's message shows their recorded words",
@@ -5640,6 +5696,7 @@ SCENARIOS: dict[str, Scenario] = {
     (
         "the gear opens Settings as a full-width page with a back control, and no dialog",
         "at 1280x820 and 900x700 the section list shows all fourteen sections without scrolling",
+        "the fourteen sections sit under five groups: Agents, Host, Appearance, Notifications and About",
         "a long section scrolls on its own, and the section list stays where it was",
         "with an unsaved change, Save stays on screen after scrolling to the end of a section",
         "Escape, the back control and Command-comma each return to where Settings was opened, with the focus where it was",

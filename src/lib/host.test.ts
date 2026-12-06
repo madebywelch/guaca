@@ -196,3 +196,65 @@ describe("the host, said in a sentence", () => {
     expect(said).toContain("no address and no token");
   });
 });
+
+describe("the host pill and where the host runs", () => {
+  it("names a Ring0 host, with the region its address carries", async () => {
+    const { ring0Of } = await import("./host");
+    expect(ring0Of("https://guaca-7f3a.us-east.ring0.run")).toEqual({ region: "us-east" });
+    expect(ring0Of("https://guaca-7f3a.ring0.run")).toEqual({ region: null });
+  });
+
+  it("never calls a local, Docker or lookalike host Ring0", async () => {
+    const { ring0Of } = await import("./host");
+    for (const origin of [
+      "http://localhost:8787",
+      "http://127.0.0.1:8787",
+      "http://host.docker.internal:8787",
+      "https://ring0.run.example.com",
+      "https://notring0.run",
+      "not a url",
+      null,
+    ]) {
+      expect(ring0Of(origin), String(origin)).toBeNull();
+    }
+  });
+
+  it("says Ring0, the region and its health on a Ring0 host, and the place everywhere else", async () => {
+    const { hostPill } = await import("./host");
+    const health = { service: "guacad", build: "a".repeat(40), version: "0.6.0" } as const;
+    const healthy = { link: "up", health, error: "", drift: null } as const;
+    expect(
+      hostPill({ ...healthy, place: "remote", origin: "https://g.us-east.ring0.run" }),
+    ).toEqual({
+      name: "Ring0 · us-east",
+      health: "healthy",
+      word: "healthy",
+      text: "Ring0 · us-east · healthy",
+    });
+    expect(hostPill({ ...healthy, place: "thisMac", origin: "http://localhost:8787" }).text).toBe(
+      "This Mac · healthy",
+    );
+    expect(hostPill({ ...healthy, place: "remote", origin: "https://box.example.com" }).text).toBe(
+      "Remote host · healthy",
+    );
+  });
+
+  it("goes amber while checking or on another build, and red when the host stops answering", async () => {
+    const { hostPill } = await import("./host");
+    const base = { place: "thisMac", origin: null, error: "" } as const;
+    expect(hostPill({ ...base, link: "up", health: null, drift: null }).health).toBe("checking");
+    const health = { service: "guacad", build: "b".repeat(40) } as const;
+    expect(hostPill({ ...base, link: "up", health, drift: "app older" })).toMatchObject({
+      health: "drift",
+      text: "This Mac · app older",
+    });
+    expect(
+      hostPill({ ...base, link: "up", health: null, drift: null, error: "no answer" }).health,
+    ).toBe("unreachable");
+    const heard = new Date(2026, 11, 6, 9, 38).getTime();
+    const clock = new Date(heard).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    expect(
+      hostPill({ ...base, link: "down", health, drift: null, lastHeard: heard }),
+    ).toMatchObject({ health: "unreachable", text: `This Mac · last heard ${clock}` });
+  });
+});
