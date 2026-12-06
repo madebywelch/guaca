@@ -550,7 +550,7 @@ def look_surface(w: World, surface: str) -> None:
     ui = w.ui
     previous_load = ui.evaluate("performance.timeOrigin")
     ui.evaluate("localStorage.setItem('guac.prefs', JSON.stringify({...JSON.parse("
-                "localStorage.getItem('guac.prefs') || '{}'), surface: '%s', look: 2})); location.reload()"
+                "localStorage.getItem('guac.prefs') || '{}'), surface: '%s', look: 3})); location.reload()"
                 % surface)
     w.wait(f"the {surface} workspace reloads and catches up with its host", lambda: ui.evaluate(
         f"performance.timeOrigin !== {previous_load} && "
@@ -581,14 +581,18 @@ def scenario_controls(w: World) -> None:
             composer["send"] == "" and composer["recipient"] == AGENT and composer["face"],
             observed={k: v for k, v in composer.items() if k not in ("ring", "shadow")}, stop=False)
 
-    edges = """['.composer', '.result', '.msg__bubble', '.ask'].map(
-      selector => document.querySelector(selector)?.getBoundingClientRect().left)"""
+    edges = """(() => {
+      const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+      return {starts: ['.composer', '.result', '.ask'].map(selector => box(selector)?.left),
+              ends: ['.composer', '.msg__bubble'].map(selector => box(selector)?.right)};
+    })()"""
     columns = {}
     for width, height in (look.FRAME, (390, 700)):
         ui.viewport(width, height)
         columns[width] = ui.evaluate(edges)
-    w.check("the composer, result, brief and question start on the same edge",
-            all(None not in values and max(values) - min(values) < 1 for values in columns.values()),
+    w.check("the composer, result and question start on one edge, and the brief ends on the composer's",
+            all(None not in edges and max(edges) - min(edges) < 1
+                for column in columns.values() for edges in column.values()),
             observed=columns, stop=False)
     ui.viewport(*look.FRAME)
 
@@ -631,7 +635,7 @@ def scenario_controls(w: World) -> None:
             and ui.evaluate("document.documentElement.dataset.surface") == "dark")
     ui.key("Tab")
     w.check("Tab leaves the radio group instead of stopping on each segment",
-            ui.focused() == ("radio", "Theme: Violet"))
+            ui.focused() == ("radio", "Theme: Studio"))
     ui.click("radio", "Contrast: More")
     w.check("a custom look does not falsely mark any preset selected",
             not any(ui.property("radio", label(node), "checked")
@@ -1580,7 +1584,7 @@ def scenario_handoff(w: World) -> None:
     for surface in LOOK_SURFACES:
         ui.viewport(*look.FRAME)
         ui.evaluate("localStorage.setItem('guac.prefs', JSON.stringify({...JSON.parse("
-                    "localStorage.getItem('guac.prefs') || '{}'), surface: '%s', look: 2})); location.reload()"
+                    "localStorage.getItem('guac.prefs') || '{}'), surface: '%s', look: 3})); location.reload()"
                     % surface)
         w.wait(f"the page comes back {surface}", lambda: ui.evaluate(
             "document.documentElement.dataset.surface") == surface and ui.find("button", "App settings"))
@@ -2391,6 +2395,16 @@ def scenario_season(w: World) -> None:
            and ui.evaluate(SEASON_STATE)["avatars"] > 0)
     ui.viewport(*look.FRAME)
     open_agent(w, AGENT)
+    plain = ui.evaluate(SEASON_STATE)
+    w.check("Seasonal looks start off, so Thanksgiving draws nothing until a person switches them on",
+            plain == {**plain, "season": None, "greeting": None, "accents": [], "garland": False, "scene": False},
+            observed=plain)
+    ui.click("button", "App settings")
+    w.wait("Settings opens", lambda: ui.find("region", "Settings"))
+    ui.click("tab", "Appearance")
+    w.wait("the Appearance pane is shown", lambda: ui.find("heading", "Appearance"))
+    ui.click("switch", "Seasonal looks")
+    dismiss(w)
     thanksgiving = w.wait("Thanksgiving is drawn", lambda: (state := ui.evaluate(SEASON_STATE))["greeting"] and state)
     w.check("on the fourth Thursday of November the root, the greeting and every face say Thanksgiving",
             thanksgiving["season"] == "thanksgiving" and thanksgiving["greeting"] == "Happy Thanksgiving"
@@ -4072,7 +4086,7 @@ def scenario_taskmap(w: World) -> None:
     for surface in LOOK_SURFACES:
         ui.viewport(1280, 820)
         ui.evaluate("localStorage.setItem('guac.prefs', JSON.stringify({...JSON.parse("
-                    "localStorage.getItem('guac.prefs') || '{}'), surface: '%s', look: 2})); location.reload()"
+                    "localStorage.getItem('guac.prefs') || '{}'), surface: '%s', look: 3})); location.reload()"
                     % surface)
         w.wait("the requested surface is shown", lambda: ui.evaluate(
             "document.documentElement.dataset.surface") == surface and ui.find("button", "For you, 2 questions"))
@@ -4105,11 +4119,13 @@ def scenario_taskmap(w: World) -> None:
         ui.viewport(width, height)
         insets[width] = ui.evaluate("""(() => {
           if (!document.querySelector('.task-map-stack:not([hidden]) .task-map__graph')) return null;
-          return ['.composer', '.msg__bubble', '.result'].map(selector =>
-            document.querySelector(selector)?.getBoundingClientRect().left);
+          const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+          return {starts: ['.composer', '.result'].map(selector => box(selector)?.left),
+                  ends: ['.composer', '.msg__bubble'].map(selector => box(selector)?.right)};
         })()""")
     w.check("the composer and transcript share one inset beneath the live task map",
-            all(edges and None not in edges and max(edges) - min(edges) < 1 for edges in insets.values()),
+            all(column and all(None not in edges and max(edges) - min(edges) < 1 for edges in column.values())
+                for column in insets.values()),
             observed=insets)
     ui.viewport(900, 700)
     ui.click("button", f"Task map {MAP_LEASE}", exact=False)
@@ -5233,7 +5249,7 @@ SCENARIOS: dict[str, Scenario] = {
     (
         "Send is unavailable for a blank draft",
         "the composer has an icon Send and a recipient pill with a face",
-        "the composer, result, brief and question start on the same edge",
+        "the composer, result and question start on one edge, and the brief ends on the composer's",
         "the focused composer and name field share one neutral ring without a halo",
         "short choices are segments and longer choices are visible radios",
         "one arrow changes the selected segment and applies the new surface",
@@ -5419,11 +5435,12 @@ SCENARIOS: dict[str, Scenario] = {
         "the routine's history shows the one firing",
         "every model call was one the scenario scripted",
     )),
-    "season": Scenario(scenario_season, "On the fourth Thursday of November and on December 25 the window marks "
+    "season": Scenario(scenario_season, "Seasonal looks start off; switched on, on the fourth Thursday of November and on December 25 the window marks "
                        "its root, writes the greeting under the date and puts an accent on every face, and the "
                        "next day, read when the window is focused, clears all of it; with Seasonal looks switched "
                        "off, Christmas Day draws none of it.",
     (
+        "Seasonal looks start off, so Thanksgiving draws nothing until a person switches them on",
         "on the fourth Thursday of November the root, the greeting and every face say Thanksgiving",
         "the decorated conversation keeps to the six type roles, the control family and the radii",
         "the day after, focusing the window clears the season, the greeting and every accent",
