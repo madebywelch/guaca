@@ -7551,7 +7551,7 @@ button.artifacts__version[aria-pressed="true"] {
 }
 
 .settings .settings__tab[aria-selected="true"] {
-  background: var(--raised);
+  background: var(--wash);
 }
 
 .settings__main {
