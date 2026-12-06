@@ -38,12 +38,26 @@ function shown(container: HTMLElement) {
 }
 
 beforeEach(() => {
-  useStore.setState({ prefs: DEFAULT_PREFS });
+  useStore.setState({ prefs: { ...DEFAULT_PREFS, seasonal: true } });
 });
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+describe("by default", () => {
+  it("draws nothing seasonal, even on the day, until the switch turns it on", () => {
+    useStore.setState({ prefs: DEFAULT_PREFS });
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 25, 9));
+    const { container } = render(
+      <SeasonalLooks>
+        <Window />
+      </SeasonalLooks>,
+    );
+    expect(shown(container)).toEqual({ accents: 0, greeting: null, scene: false, garland: false });
+  });
 });
 
 describe("on an ordinary day", () => {

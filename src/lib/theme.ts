@@ -1,7 +1,7 @@
 import type { Surface } from "./appearance";
 import { colorblindDistance, contrast, distance, hex, solve } from "./color";
 
-export type GrayKey = "neutral" | "warm" | "avocado" | "slate";
+export type GrayKey = "obsidian" | "neutral" | "warm" | "avocado" | "slate";
 export type AttentionKey = "amber" | "orange" | "blue" | "violet";
 export type ContrastLevel = "standard" | "more";
 export type Temperature = "cool" | "plain" | "warm";
@@ -14,13 +14,14 @@ export interface Theme {
 }
 
 export const DEFAULT_THEME: Theme = Object.freeze({
-  grays: "warm",
+  grays: "obsidian",
   attention: "amber",
   contrast: "standard",
-  temperature: "warm",
+  temperature: "plain",
 });
 
 export const THEME_PRESETS: Record<string, Theme & { reading: "interface" | "serif" }> = {
+  Studio: { ...DEFAULT_THEME, reading: "interface" },
   Signal: {
     grays: "slate",
     attention: "amber",
@@ -42,7 +43,13 @@ export const THEME_PRESETS: Record<string, Theme & { reading: "interface" | "ser
     temperature: "plain",
     reading: "interface",
   },
-  Paper: { ...DEFAULT_THEME, reading: "serif" },
+  Paper: {
+    grays: "warm",
+    attention: "amber",
+    contrast: "standard",
+    temperature: "warm",
+    reading: "serif",
+  },
 };
 
 export function matchesPreset(
@@ -73,6 +80,7 @@ interface Grays {
 }
 
 export const GRAYS: Record<GrayKey, Grays> = {
+  obsidian: { label: "Obsidian", h: 268, c: 0.007 },
   neutral: { label: "Neutral", h: 260, c: 0.003 },
   warm: { label: "Warm", h: 89, c: 0.009 },
   avocado: { label: "Avocado", h: 165, c: 0.014 },
@@ -104,10 +112,10 @@ export const SEASONS: Record<Season, { h: number; c: number; system: { h: number
 
 export function takesSeason(theme: Theme): boolean {
   return (
-    theme.grays === "neutral" &&
-    theme.temperature === "plain" &&
-    theme.contrast === "standard" &&
-    theme.attention === "amber"
+    theme.grays === DEFAULT_THEME.grays &&
+    theme.temperature === DEFAULT_THEME.temperature &&
+    theme.contrast === DEFAULT_THEME.contrast &&
+    theme.attention === DEFAULT_THEME.attention
   );
 }
 
@@ -188,6 +196,46 @@ const GROUNDS: Record<Surface, Record<ContrastLevel, Record<string, number>>> = 
   },
 };
 
+const STUDIO: Record<Surface, Record<string, [number, number]>> = {
+  light: {
+    ground: [1, 0],
+    raised: [1, 0],
+    sunken: [0.962, 0.0045],
+    popover: [1, 0],
+    rule: [0.9392, 0.0075],
+    "rule-hard": [0.885, 0.009],
+    "rail-ground": [0.96, 0.003],
+    "rail-raised": [1, 0],
+    "rail-popover": [1, 0],
+    "rail-edge": [0.9392, 0.0075],
+    "rail-wire": [0.915, 0.008],
+    "rail-sunken": [0.945, 0.005],
+    "grail-ground": [0.945, 0.005],
+  },
+  dark: {
+    sunken: [0.135, 0.006],
+    ground: [0.1915, 0.0062],
+    raised: [0.238, 0.0102],
+    popover: [0.27, 0.011],
+    rule: [0.2854, 0.0153],
+    "rule-hard": [0.34, 0.016],
+    "rail-sunken": [0.03, 0.004],
+    "rail-ground": [0.1687, 0.0065],
+    "rail-raised": [0.216, 0.009],
+    "rail-popover": [0.25, 0.01],
+    "rail-edge": [0.2854, 0.0153],
+    "rail-wire": [0.31, 0.015],
+    "grail-ground": [0.135, 0.006],
+  },
+};
+
+const STUDIO_INK = { c: 0.0074, h: 81 };
+
+const BUBBLE: Record<Surface, { L: number; c: number; h: number }> = {
+  light: { L: 0.269, c: 0.023, h: 168 },
+  dark: { L: 0.283, c: 0.027, h: 168 },
+};
+
 const TINT_DEFAULT: Record<string, number> = {
   ground: 0.91,
   raised: 0.91,
@@ -235,6 +283,7 @@ export const THEME_TOKENS = [
   "--raised",
   "--sunken",
   "--popover",
+  "--page",
   "--rule",
   "--rule-hard",
   "--edge-control",
@@ -252,6 +301,8 @@ export const THEME_TOKENS = [
   "--danger",
   "--danger-fill",
   "--on-danger-fill",
+  "--bubble",
+  "--on-bubble",
 ] as const;
 
 export type ThemeToken = (typeof THEME_TOKENS)[number];
@@ -287,14 +338,18 @@ export function themeTokens(theme: Theme, surface: Surface, season: Season | nul
   const { h, c } = palette ?? GRAYS[theme.grays];
   const climate = TEMPERATURES[palette ? "warm" : theme.temperature];
   const lift = dark ? 0 : climate.lift;
+  const studio = theme.grays === "obsidian" && !palette && theme.contrast === "standard";
+  const fixed = studio ? STUDIO[surface] : null;
   const ground = (name: string) =>
-    hex(
-      Math.min(1, Math.max(dark ? 0.03 : 0, (ladder[name] as number) + lift)),
-      c *
-        (TINT_DEFAULT[name] ?? 1) *
-        (!palette && (theme.grays === "slate" || theme.grays === "avocado") ? 1 : climate.tint),
-      h,
-    );
+    fixed
+      ? hex(...(fixed[name] as [number, number]), h)
+      : hex(
+          Math.min(1, Math.max(dark ? 0.03 : 0, (ladder[name] as number) + lift)),
+          c *
+            (TINT_DEFAULT[name] ?? 1) *
+            (!palette && theme.grays !== "neutral" && theme.grays !== "warm" ? 1 : climate.tint),
+          h,
+        );
 
   const rail = {
     "--rail-ground": ground("rail-ground"),
@@ -310,6 +365,7 @@ export function themeTokens(theme: Theme, surface: Surface, season: Season | nul
     "--raised": ground("raised"),
     "--sunken": ground("sunken"),
     "--popover": ground("popover"),
+    "--page": studio ? ground("ground") : ground("sunken"),
     "--rule": ground("rule"),
     "--rule-hard": ground("rule-hard"),
   };
@@ -330,22 +386,30 @@ export function themeTokens(theme: Theme, surface: Surface, season: Season | nul
     ? [page["--ground"], page["--raised"], rail["--rail-ground"], rail["--rail-raised"]]
     : [page["--ground"], page["--raised"], rail["--rail-ground"]];
 
-  const text = solve(c * 1.3, h, worst, ratio.text, dark ? 0.97 : 0.2, dark);
+  const ink = studio && dark ? STUDIO_INK : { c: c * 1.3, h };
+  const text = solve(ink.c, ink.h, worst, ratio.text, dark ? 0.97 : 0.2, dark);
   const muted = solve(c * 2.4, h, worst, ratio.muted, dark ? 0.72 : 0.46, dark);
 
   const attention = ATTENTIONS[theme.attention];
   const attentionFill = hex(attention.fill, attention.c, attention.h);
   const dangerFill = hex(DANGER_FILL.L, DANGER_FILL.c, DANGER_FILL.h);
+  const bubble = hex(BUBBLE[surface].L, BUBBLE[surface].c, BUBBLE[surface].h);
   const systemHue = palette
     ? palette.system.h
     : theme.grays === "neutral"
       ? 295
       : theme.grays === "avocado"
         ? 210
-        : theme.grays === "slate"
+        : theme.grays === "slate" || theme.grays === "obsidian"
           ? 255
           : 237;
-  const systemChroma = palette ? palette.system.c : theme.grays === "warm" ? 0.045 : 0.16;
+  const systemChroma = palette
+    ? palette.system.c
+    : theme.grays === "warm"
+      ? 0.045
+      : theme.grays === "obsidian"
+        ? 0.09
+        : 0.16;
   const system = solve(systemChroma, systemHue, worst, ratio.system, dark ? 0.75 : 0.39, dark);
 
   const tokens: Tokens = {
@@ -364,10 +428,14 @@ export function themeTokens(theme: Theme, surface: Surface, season: Season | nul
     "--system": system,
     "--action-fill": text,
     "--on-action-fill": page["--ground"],
-    "--ok": solve(0.13, 160, worst, ratio.signal, dark ? 0.75 : 0.55, dark),
+    "--ok": studio
+      ? solve(0.15, 163, worst, ratio.signal, dark ? 0.79 : 0.6, dark)
+      : solve(0.13, 160, worst, ratio.signal, dark ? 0.75 : 0.55, dark),
     "--danger": solve(0.19, 25, worst, ratio.signal, dark ? 0.7 : 0.55, dark),
     "--danger-fill": dangerFill,
     "--on-danger-fill": onFill(dangerFill),
+    "--bubble": bubble,
+    "--on-bubble": onFill(bubble),
   };
   if (!palette) return tokens;
   const everyday = themeTokens(theme, surface);
@@ -430,6 +498,11 @@ export function measure(tokens: Tokens, level: ContrastLevel): Check[] {
       name: "text on the attention fill",
       value: contrast(tokens["--attention-fill"], tokens["--on-attention-fill"]),
       target: 4.5,
+    },
+    {
+      name: "text on your own bubble",
+      value: contrast(tokens["--bubble"], tokens["--on-bubble"]),
+      target: 7,
     },
     {
       name: "text on the danger fill",

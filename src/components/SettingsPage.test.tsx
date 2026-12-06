@@ -1753,17 +1753,17 @@ describe("appearance", () => {
     expect(useStore.getState().prefs.showReasoning).toBe(false);
   });
 
-  it("keeps seasonal looks on until the switch turns them off, and remembers that", () => {
+  it("keeps seasonal looks off until the switch turns them on, and remembers that", () => {
     open();
     pane("Appearance");
     const toggle = screen.getByRole("switch", { name: "Seasonal looks" });
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(toggle);
-    expect(useStore.getState().prefs.seasonal).toBe(false);
     expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(JSON.parse(localStorage.getItem("guac.prefs")!).seasonal).toBe(false);
     fireEvent.click(toggle);
     expect(useStore.getState().prefs.seasonal).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(JSON.parse(localStorage.getItem("guac.prefs")!).seasonal).toBe(true);
+    fireEvent.click(toggle);
+    expect(useStore.getState().prefs.seasonal).toBe(false);
   });
 
   function choice(label: string): HTMLInputElement {

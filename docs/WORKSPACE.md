@@ -39,10 +39,13 @@ The log fades its top edge over `--space-6`, the length its first turn starts
 below the tabs, so a turn scrolled under the tabs fades out instead of being
 cut by their rule.
 
-**The person's turn is upright in a tinted bubble.** `.msg__bubble` is on
-`--wash`, a tint of the text color, with the card corner. The page itself is
-`--sunken`, so a bubble of that fill would vanish into it. The person's text
-has equal padding on both sides of its bubble.
+**The person's turn is a deep green bubble on the right edge.** `.msg__bubble`
+is pushed to the right of the column and filled in `--bubble`, a dark forest
+green solved per surface in `lib/theme.ts` under every theme, with white
+`--on-bubble` text at 7 to 1 or better and the card corner. It rebinds the
+text, muted, faint, system, rule and sunken tokens to tints of that pair, so a
+link, a code chip or a folded brief inside it is drawn on the green rather
+than on the page. The person's text has equal padding on both sides.
 It has no head: the bubble is the one shape on the page that is yours, and its
 article is named "You" with the time for a screen reader. A long one is
 clamped to three lines with Show all under it: the person already knows what
@@ -2781,16 +2784,21 @@ preferences in `localStorage`, not runtime settings.
 
 ## A theme is four choices, and every color in it is solved
 
-Appearance offers Signal, Field, Violet and Paper presets. The default is
-neutral grays at a plain temperature, with amber attention and the interface
-reading face, which are the same choices as Violet. Signal is the blue-gray
-look that used to be the default. A look saved before the default changed, by a
-build that wrote no mark, is moved from Signal's grays and temperature to the
-new default once on load (`LOOK` in `lib/prefs.ts`); every save writes the
-mark, so a Signal chosen afterward stays. A preset chooses the palette and
+Appearance offers Studio, Signal, Field, Violet and Paper presets. The default
+is Studio: obsidian grays with amber attention, the interface reading face and
+seasonal looks off. Violet is the neutral look that was the default before it,
+and Signal the blue-gray look before that. A blob whose mark is older than
+`LOOK` in `lib/prefs.ts` is moved once on load: grays and temperature still
+holding the default of the build that wrote it go to Studio's, and the seasonal
+switch goes off, since it was on only because it was the default. Every save
+writes the mark, so a Violet or Signal chosen afterward stays. A preset chooses the palette and
 reading face; it does not change the layout. Each has a light and a dark surface, and Match system is the default.
 The choice stays in local preferences and never reaches the runtime.
-Signal uses cool blue-gray grounds, Field uses mineral greens, Violet uses
+Studio draws fixed grounds from the approved mocks instead of a lightness
+ladder: in dark a #131417 page on a #0e0f12 rail with #272a32 hairlines, in
+light a white page on a cool gray rail, so the page is `--ground` rather than
+`--sunken` (`--page` is solved with the rest), and temperature does not move
+it. Signal uses cool blue-gray grounds, Field uses mineral greens, Violet uses
 neutral grounds, and Paper retains the warmer paper palette. Each gives the
 system's own words a hue of its own: blue, teal, violet or slate. The action
 color is ink under every preset: a primary or send control is filled in the

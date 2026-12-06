@@ -83,8 +83,8 @@ describe("the gates", () => {
           ).toBeGreaterThan(1);
         }
       }
-      const field = presets[1]!;
-      const violet = presets[2]!;
+      const field = themeTokens(THEME_PRESETS.Field!, surface);
+      const violet = themeTokens(THEME_PRESETS.Violet!, surface);
       const [, fieldA, fieldB] = oklab(linear(field["--system"]));
       const [, violetA, violetB] = oklab(linear(violet["--system"]));
       expect(fieldA).toBeLessThan(0);
@@ -147,6 +147,8 @@ describe("the gates", () => {
     "--danger": "#c1271b",
     "--danger-fill": "#c1271b",
     "--on-danger-fill": "#ffffff",
+    "--bubble": "#1b2a24",
+    "--on-bubble": "#ffffff",
   };
 
   it("fail the stylesheet as it shipped, on exactly what was wrong with it", () => {
@@ -201,13 +203,25 @@ describe("what a theme can and cannot move", () => {
   });
 
   it("moves the page with the temperature rather than painting over it", () => {
+    const paper = THEME_PRESETS.Paper!;
     const pages = TEMPERATURE_KEYS.map(
-      (temperature) => themeTokens({ ...DEFAULT_THEME, temperature }, "light")["--ground"],
+      (temperature) => themeTokens({ ...paper, temperature }, "light")["--ground"],
     );
     expect(new Set(pages).size).toBe(TEMPERATURE_KEYS.length);
     for (const temperature of TEMPERATURE_KEYS) {
-      const tokens = themeTokens({ ...DEFAULT_THEME, temperature }, "light");
+      const tokens = themeTokens({ ...paper, temperature }, "light");
       expect(tokens["--rail-ground"]).not.toBe(tokens["--ground"]);
+    }
+  });
+
+  it("holds the studio grounds still under every temperature, and keeps the rail apart", () => {
+    for (const surface of ["light", "dark"] as const) {
+      const grounds = TEMPERATURE_KEYS.map((temperature) => {
+        const tokens = themeTokens({ ...DEFAULT_THEME, temperature }, surface);
+        expect(tokens["--rail-ground"]).not.toBe(tokens["--ground"]);
+        return tokens["--ground"];
+      });
+      expect(new Set(grounds).size).toBe(1);
     }
   });
 
@@ -287,14 +301,50 @@ describe("the layers", () => {
     expect(tokens["--rail-popover"]).toBe(tokens["--rail-raised"]);
   });
 
-  it("keeps the default light grounds where they were", () => {
-    const tokens = themeTokens(DEFAULT_THEME, "light");
+  it("keeps the Paper light grounds where they were", () => {
+    const tokens = themeTokens(THEME_PRESETS.Paper!, "light");
     expect([tokens["--sunken"], tokens["--ground"], tokens["--raised"]]).toEqual([
       "#f2efe6",
       "#fbf9f3",
       "#fbf9f3",
     ]);
   });
+
+  it.each([
+    ["light", { ground: "#ffffff", "rail-ground": "#f1f2f4", rule: "#e9ebf0" }],
+    ["dark", { ground: "#131417", "rail-ground": "#0e0f12", rule: "#272a32" }],
+  ] as const)("draws the studio %s grounds the approved mock was drawn in", (surface, want) => {
+    const tokens = themeTokens(DEFAULT_THEME, surface);
+    expect({
+      ground: tokens["--ground"],
+      "rail-ground": tokens["--rail-ground"],
+      rule: tokens["--rule"],
+    }).toEqual(want);
+  });
+
+  it("lays the studio page on its ground and every other theme's page on its sunken ground", () => {
+    for (const theme of [...THEMES, ...Object.values(THEME_PRESETS)]) {
+      for (const surface of ["light", "dark"] as const) {
+        const tokens = themeTokens(theme, surface);
+        const studio = theme.grays === "obsidian" && theme.contrast === "standard";
+        expect(tokens["--page"]).toBe(tokens[studio ? "--ground" : "--sunken"]);
+      }
+    }
+  });
+
+  it.each(["light", "dark"] as const)(
+    "draws your own bubble deep green with white on it on %s, whatever the theme",
+    (surface) => {
+      for (const theme of [...THEMES, ...Object.values(THEME_PRESETS)]) {
+        const tokens = themeTokens(theme, surface);
+        expect(tokens["--on-bubble"]).toBe("#ffffff");
+        expect(contrast(tokens["--bubble"], tokens["--on-bubble"])).toBeGreaterThanOrEqual(7);
+        const [, a, b] = oklab(linear(tokens["--bubble"]));
+        expect(a).toBeLessThan(0);
+        expect(b).toBeGreaterThanOrEqual(0);
+      }
+    },
+  );
 });
 
 describe("the stylesheet's own values", () => {
@@ -382,7 +432,7 @@ describe("a season's palette", () => {
     expect(takesSeason(DEFAULT_LOOK)).toBe(true);
     for (const [name, preset] of Object.entries(THEME_PRESETS)) {
       const same = takesSeason(preset);
-      expect(same, name).toBe(name === "Violet");
+      expect(same, name).toBe(name === "Studio");
       for (const season of seasons) {
         if (same) continue;
         expect(themeCss(preset, season), name).toBe(themeCss(preset));

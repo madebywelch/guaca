@@ -48,23 +48,32 @@ export const DEFAULT_PREFS: Prefs = Object.freeze({
   uiScale: 100,
   surface: "system",
   ...DEFAULT_THEME,
-  grays: "neutral",
-  temperature: "plain",
   typeface: "inter",
   reading: "interface",
   readingSize: 16,
   cast: "drawn",
   showReasoning: false,
-  seasonal: true,
+  seasonal: false,
 }) as Prefs;
 
 const KEY = "guac.prefs";
 
-const LOOK = 2;
+const LOOK = 3;
 
-function movedFromOldDefault(prefs: Prefs): Prefs {
-  if (prefs.grays !== "slate" || prefs.temperature !== "cool") return prefs;
-  return { ...prefs, grays: DEFAULT_PREFS.grays, temperature: DEFAULT_PREFS.temperature };
+function oldDefault(look: number): Pick<Prefs, "grays" | "temperature"> {
+  return look < 2
+    ? { grays: "slate", temperature: "cool" }
+    : { grays: "neutral", temperature: "plain" };
+}
+
+function movedFromOldDefault(prefs: Prefs, look: number): Prefs {
+  const old = oldDefault(look);
+  const untouched = prefs.grays === old.grays && prefs.temperature === old.temperature;
+  return {
+    ...prefs,
+    ...(untouched ? { grays: DEFAULT_PREFS.grays, temperature: DEFAULT_PREFS.temperature } : {}),
+    seasonal: DEFAULT_PREFS.seasonal,
+  };
 }
 
 const SURFACES: readonly SurfaceMode[] = ["light", "dark", "system"];
@@ -124,13 +133,15 @@ export function loadPrefs(): Prefs {
     if (raw === null) return DEFAULT_PREFS;
     const parsed: unknown = JSON.parse(raw);
     const prefs = readPrefs(parsed);
-    const marked =
+    const look =
       typeof parsed === "object" &&
       parsed !== null &&
       "look" in parsed &&
       typeof parsed.look === "number" &&
-      parsed.look >= LOOK;
-    return marked ? prefs : movedFromOldDefault(prefs);
+      Number.isInteger(parsed.look)
+        ? Math.max(0, parsed.look)
+        : 0;
+    return look >= LOOK ? prefs : movedFromOldDefault(prefs, look);
   } catch {
     return DEFAULT_PREFS;
   }

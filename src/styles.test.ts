@@ -472,15 +472,35 @@ describe("a turn on the page", () => {
     expect(rule(".msg__head")).toMatch(/grid-template-columns: var\(--column-face\) auto auto/);
   });
 
-  it("starts an agent's words on the name's edge and gives the person's bubble equal side padding", () => {
+  it("starts an agent's words on the name's edge and sets the person's bubble on the right edge", () => {
     expect(rule(".msg__body")).toMatch(/margin-left: var\(--column-face\)/);
-    expect(rule(".msg__bubble")).not.toMatch(/margin-left:/);
-    expect(rule(".msg__bubble")).toMatch(/padding: var\(--space-4\) var\(--space-5\);/);
+    expect(rule(".msg__bubble")).toMatch(/^ {2}margin-left: auto;$/m);
+    expect(rule(".msg__bubble")).not.toMatch(/margin-right:|margin-inline/);
+    expect(rule(".msg__bubble")).toMatch(/padding: var\(--space-5\) var\(--space-6\);/);
     expect(rule(".msg__bubble")).toMatch(
-      /max-width: calc\(var\(--measure-turn\) \+ 2 \* var\(--space-5\)\);/,
+      /max-width: calc\(var\(--measure-turn\) \+ 2 \* var\(--space-6\)\);/,
     );
-    expect(rule(".msg__bubble")).toMatch(/background: var\(--wash\)/);
-    expect(css).toMatch(/--page: var\(--sunken\);/);
+    expect(css).not.toMatch(/--page: var\(/);
+  });
+
+  it("fills the person's bubble with the solved bubble color and writes everything in it on that fill", () => {
+    const bubble = rule(".msg__bubble");
+    expect(bubble).toMatch(/^ {2}background: var\(--bubble\);$/m);
+    expect(bubble).toMatch(/^ {2}color: var\(--text\);$/m);
+    expect(bubble).toMatch(/^ {2}--text: var\(--on-bubble\);$/m);
+    for (const token of ["muted", "faint", "system", "rule", "rule-hard", "sunken"]) {
+      expect(bubble, `--${token}`).toMatch(
+        new RegExp(`^ {2}--${token}: .*var\\(--(on-)?bubble\\)`, "m"),
+      );
+    }
+  });
+
+  it("sets a document's first heading apart from its second", () => {
+    const h1 = css.match(/^\.md h1 \{ (.*) \}$/m)?.[1] ?? "";
+    const h2 = css.match(/^\.md h2 \{ (.*) \}$/m)?.[1] ?? "";
+    expect(h1).toMatch(/font-size: var\(--type-title\)/);
+    expect(h2).toMatch(/font-size: var\(--type-ui\)/);
+    expect(h2).toMatch(/border-bottom: 1px solid var\(--rule\)/);
   });
 
   it("fades a turn scrolled under the tabs over the same length the first turn starts below them", () => {
