@@ -1,4 +1,5 @@
 import base64
+import importlib.util
 import json
 import math
 import re
@@ -48,7 +49,7 @@ READING = reading_face()
 SILHOUETTES = json.loads((ROOT / "node_modules" / ".cache" / "silhouettes.json").read_text())
 
 SURFACE = {"ground": "rail-ground", "edge": "rail-edge", "raised": "rail-raised", "ink": "rail-text",
-           "muted": "rail-muted", "amber": "attention"}
+           "muted": "rail-muted", "amber": "attention", "emerald": "ok"}
 
 
 def surface(css: str, selector: str) -> dict[str, str]:
@@ -92,6 +93,74 @@ def glyph(font, ch: str, x: float = 0, baseline: float = 0, scale: float = 1):
 def svg(x: float, y: float, w: float, h: float, body: str) -> str:
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{num(x)} {num(y)} {num(w)} {num(h)}" '
             f'width="{num(w)}" height="{num(h)}">{body}</svg>')
+
+
+def load_icon():
+    spec = importlib.util.spec_from_file_location("make_icon", ROOT / "scripts" / "make-icon.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ICON = load_icon()
+TILE = {"ground": ICON.TOKENS["ground"], "edge": ICON.TOKENS["rule-hard"], "ink": ICON.TOKENS["text"],
+        "emerald": ICON.TOKENS["ok"]}
+INTER = instancer.instantiateVariableFont(
+    TTFont(FONTS / "inter" / "files" / "inter-latin-opsz-normal.woff2"), {"wght": 650, "opsz": 32})
+ZOOM = 10
+
+
+def rings(c, dx=0.0, dy=0.0, k=ZOOM) -> str:
+    r, w = ICON.ORBIT["radius"] * k, ICON.ORBIT["weight"] * k
+    out = []
+    for (cx, cy, start, end), ink in zip(ICON.ARCS, (c["ink"], c["emerald"])):
+        x, y = dx + cx * k, dy + cy * k
+        a = (x + r * math.cos(start), y + r * math.sin(start))
+        b = (x + r * math.cos(end), y + r * math.sin(end))
+        out.append(f'<path d="M{num(a[0])} {num(a[1])}A{num(r)} {num(r)} 0 1 1 {num(b[0])} {num(b[1])}" '
+                   f'stroke="{ink}"/>')
+    return f'<g fill="none" stroke-width="{num(w)}">{"".join(out)}</g>'
+
+
+def orbit_box(k=ZOOM) -> tuple[float, float, float, float]:
+    (ax, _), (bx, _) = ICON.orbit_centers()
+    reach = ICON.ORBIT["radius"] + ICON.ORBIT["weight"] / 2
+    return (ax - reach) * k, (ICON.GRID / 2 - reach) * k, (bx + reach) * k, (ICON.GRID / 2 + reach) * k
+
+
+def twin_orbit(c=PAPER) -> str:
+    x0, y0, x1, y1 = orbit_box()
+    upem = INTER["head"].unitsPerEm
+    height = y1 - y0
+    scale = height / 1.32 / INTER["OS/2"].sxHeight
+    baseline = (y0 + y1) / 2 + INTER["OS/2"].sxHeight * scale / 2
+    x, track, letters, low = x1 + height * 0.42, -0.02 * upem * scale, [], y1
+    for ch in "guaca":
+        d, adv, (_, gy0, _, _) = glyph(INTER, ch, x, baseline, scale)
+        letters.append(f'<path d="{d}"/>')
+        low = max(low, baseline - gy0 * scale)
+        x += adv * scale + track
+    pad = ICON.ORBIT["weight"] * ZOOM / 2
+    word = f'<g fill="{c["ink"]}">{"".join(letters)}</g>'
+    return svg(x0 - pad, y0 - pad, x - track - x0 + 2 * pad, low - y0 + 2 * pad, rings(c) + word)
+
+
+def orbit_mark(c=PAPER) -> str:
+    x0, y0, x1, y1 = orbit_box()
+    pad = ICON.ORBIT["weight"] * ZOOM / 2
+    return svg(x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad, rings(c))
+
+
+def orbit_tile() -> str:
+    side = ICON.GRID * ZOOM
+    k = ICON.SCALE * side / ZOOM
+    shift = side / 2 - ICON.GRID / 2 * k * ZOOM
+    corner, rim = side * 0.225, side * ICON.RIM / ICON.BOX
+    body = (f'<rect width="{num(side)}" height="{num(side)}" rx="{num(corner)}" fill="{TILE["ground"]}"/>'
+            f'<rect x="{num(rim / 2)}" y="{num(rim / 2)}" width="{num(side - rim)}" height="{num(side - rim)}" '
+            f'rx="{num(corner - rim / 2)}" fill="none" stroke="{TILE["edge"]}" stroke-width="{num(rim)}"/>'
+            f'<g transform="translate({num(shift)} {num(shift)}) scale({k:.4f})">{rings(TILE)}</g>')
+    return svg(0, 0, side, side, body)
 
 
 def conversation_g(c=PAPER) -> str:
@@ -277,6 +346,15 @@ def drawn(c=PAPER, pigment="#F2D9BE", weight=17) -> str:
 
 MARKS = [
     {
+        "key": "twin-orbit", "name": "Twin Orbit", "rail": 18,
+        "paper": twin_orbit, "dark": lambda: twin_orbit(DARK),
+        "title": "Two agents, working as one.",
+        "why": "Two rings that really interlock: the ink ring passes over the emerald one at the top and "
+               "under it at the bottom, with a clear gap at each crossing. The rings are the app icon's, "
+               "drawn by the same geometry in scripts/make-icon.py, and the word is Inter at 650, "
+               "converted to outlines so it never depends on a font being installed.",
+    },
+    {
         "key": "conversation-g", "name": "Conversation G", "rail": 20,
         "paper": conversation_g, "dark": lambda: conversation_g(DARK),
         "title": "The icon starts the word.",
@@ -442,6 +520,11 @@ def main():
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT
     here = root / HERE.relative_to(ROOT)
     here.mkdir(parents=True, exist_ok=True)
+    (here / "twin-orbit.mark.svg").write_text(orbit_mark() + "\n")
+    (here / "twin-orbit.mark.dark.svg").write_text(orbit_mark(DARK) + "\n")
+    (here / "twin-orbit.tile.svg").write_text(orbit_tile() + "\n")
+    (root / "assets").mkdir(exist_ok=True)
+    (root / "assets" / "app-icon.svg").write_text(orbit_tile() + "\n")
     for m in MARKS:
         (here / f"{m['key']}.svg").write_text(m["paper"]() + "\n")
         (here / f"{m['key']}.dark.svg").write_text(m["dark"]() + "\n")

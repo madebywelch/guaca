@@ -9,6 +9,8 @@ command -v python3 >/dev/null || { echo "python3 not found" >&2; exit 1; }
 [ -x node_modules/.bin/tauri ] || { echo "tauri CLI not found; run pnpm install" >&2; exit 1; }
 
 python3 scripts/make-icon.py "$root/scripts/icon-source.png"
+mkdir -p "$root/assets"
+cp "$root/scripts/icon-source.png" "$root/assets/app-icon.png"
 node_modules/.bin/tauri icon "$root/scripts/icon-source.png" -o "$root/src-tauri/icons"
 python3 scripts/make-tray.py "$root/src-tauri/icons"
 

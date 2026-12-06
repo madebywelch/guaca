@@ -1920,7 +1920,7 @@ face — because the corner and the wordmark are one name in one shape at two
 distances. `design/wordmarks/eye-contact.svg` draws `guaca` from circles and one
 round stroke, each a's bowl an eye with a pupil in it, and the two a's look at
 each other: agents talking to agents, which is what the icon says with two
-bodies. The corner is that word awake. Its pair are the wordmark's two, drawn by
+rings. The corner is that word awake. Its pair are the wordmark's two, drawn by
 the same code as every agent in the rail, and they do the thing the wordmark
 cannot: they arrive, trade something and turn to whoever is looking. The pupils
 in the SVG follow the pointer on the comparison page for the same reason.
@@ -1943,40 +1943,39 @@ suite asserts that no change falls between two of them. Reduced motion skips
 the performance entirely: the pair are there and at rest, and the name is out
 while the pointer is.
 
-## The icon is a paper tile, and the wordmark is the icon, drawn
+## The icon is two rings, and the wordmark is the icon with its name
 
-The app icon was an ink tile with a paper creature and an amber one, which is
-what a dark console looks like in a dock. It is a paper tile now: `--ground`,
-with the one that is talking in `--attention` and the one listening in `--ink`.
-That is the redesign in one square, and it is why it changed at all — an icon is
-the first thing that tells somebody which of two apps they are about to open.
+The app icon is Twin Orbit: two rings that really interlock, one in ink and one
+in emerald, on a dark tile. Two agents working as one is what the app is for,
+and the crossing says it: the ink ring passes over the emerald one at the top
+and under it at the bottom, with a clear gap either side of each crossing, so
+the over-under reads at 16 pixels rather than smudging into a figure eight.
+The creature tile it replaces said the same thing with two bodies, but only at
+dock size.
 
-Nothing about the drawing is new. `scripts/make-icon.py` seats the app's own
-species: `radius` there is `bodyPoints` from `src/avatars/form.ts` with the gaze
-term kept and the animated terms dropped, so the two shapes are two agents at
-rest leaning after a look, drawn by the same numbers that draw them in the
-window. Change the species and the icon changes with it. Three colors, and they
-are the whole system: no fourth color is a color the app does not have, and an
-eye is a hole punched through to the tile rather than a dark shape laid on one.
+`scripts/make-icon.py` owns the geometry, on a 32-unit grid: `ORBIT` names the
+radius, the stroke, how far apart the two centers sit and the clearance at a
+crossing, and `orbit_arcs()` solves where each ring is cut. The tile is drawn in
+the dark block's tokens: `--ground` for the tile, `--rule-hard` for its last
+`RIM`, `--text` for the ink ring and `--ok` for the emerald one, so a theme that
+re-solves the dark surface redraws the icon. The tile stays dark on a light
+desktop because the mark was chosen on one, and the rim keeps its edge on a
+dark dock.
 
-**The tile's edge is drawn, in ink.** A paper tile on a pale desktop has no edge
-at all, and macOS gives a custom icon no border and no shadow of its own, so the
-last `RIM` of the tile is ink — the same move the app makes when it puts a
-hairline round a table. The menu bar is unchanged and stays that way:
-`scripts/make-tray.py` imports the species rather than re-deriving it, so the
-dock and the menu bar are one family, but its glyphs are black template images
-and one warm red, because the menu bar is the one surface in this app that is
-both light and dark at the user's whim.
+**The menu bar is unchanged.** `scripts/make-tray.py` still imports the creature
+from `make-icon.py`: its glyphs are black template images and one warm red,
+because the menu bar is the one surface in this app that is both light and dark
+at the user's whim, and the rings are a later change there.
 
-`design/wordmarks/eye-contact.svg` is the same claim written out: the word
-`guaca` drawn as circles and one round stroke. It leads the README in both
-surfaces through a `<picture>`, which is the one place the app is seen before it
-is opened. Its generator, `design/wordmarks/wordmarks.py`, cuts the three
-typeset prototypes it is compared with from `--font-read`, Literata, the
-reading face Field and Paper set agents' words in, so the page shows the app's own
-type rather than a face it used to ship, and it rebuilds from a clean checkout
-with `./design/wordmarks/make.sh`. The page and its five SVGs are committed as
-the record, and the one that ships is the drawn one.
+`design/wordmarks/twin-orbit.svg` is the same claim written out: the rings, then
+`guaca` in Inter at 650, converted to outlines by `design/wordmarks/wordmarks.py`
+so it never depends on a font being installed. It imports `make-icon.py` for the
+rings rather than redrawing them, and also writes the rings alone
+(`twin-orbit.mark.svg`), the tile (`twin-orbit.tile.svg`, copied to
+`assets/app-icon.svg`) and a dark cut of each. It leads the README in both
+surfaces through a `<picture>`, and guaca.bot ships the same file. The earlier
+prototypes it was compared with, cut from `--font-read`, stay on the page as the
+record, and it rebuilds from a clean checkout with `./design/wordmarks/make.sh`.
 
 **Both marks are held to the scripts that draw them.** `scripts/check-icons.py`,
 which the gate runs as `./scripts/ci.sh assets`, regenerates the app icon and the
@@ -1992,8 +1991,8 @@ does.
 
 The wordmarks are held the same way. `wordmarks.py` reads its colors from the
 two token blocks in `src/styles.css` (the rail's ground, edge, raised, text and
-muted, and `--attention` for the bubble), and exits naming any one it cannot
-find. `scripts/check-wordmarks.py` runs `make.sh` into a temp directory and
+muted, `--attention` for the bubble and `--ok` for the emerald ring), and exits
+naming any one it cannot find. `scripts/check-wordmarks.py` runs `make.sh` into a temp directory and
 fails on a byte of difference, so a theme that re-solves the rail fails the gate
 until the marks are drawn again. `make.sh` reaches fontTools through `uv`, or
 through `pipx run uv` on a machine that has only pipx.

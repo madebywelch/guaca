@@ -65,6 +65,18 @@ describe("design/wordmarks/wordmarks.py colors", () => {
       ink: declared(selector, "rail-text"),
       muted: declared(selector, "rail-muted"),
       amber: declared(selector, "attention"),
+      emerald: declared(selector, "ok"),
     });
+  });
+
+  it.each([
+    ["twin-orbit.svg", LIGHT],
+    ["twin-orbit.dark.svg", DARK],
+  ])("writes %s as outlines in the rail's ink and the emerald, with no text to fall back", (file, selector) => {
+    const mark = readFileSync(`design/wordmarks/${file}`, "utf8");
+    expect(mark).not.toMatch(/<text|font-family/);
+    expect([...new Set(mark.match(/#[0-9a-f]{6}/gi))].sort()).toEqual(
+      [declared(selector, "rail-text"), declared(selector, "ok")].sort(),
+    );
   });
 });

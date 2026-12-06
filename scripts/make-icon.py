@@ -15,27 +15,86 @@ SUPERSAMPLE = 3
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def light_tokens() -> dict[str, str]:
+DARK = ':root[data-surface="dark"]'
+
+
+def tokens_of(selector: str) -> dict[str, str]:
     css = (ROOT / "src" / "styles.css").read_text()
-    root = re.search(r"^:root \{\n(.*?)^\}", css, re.M | re.S)
-    if root is None:
-        raise SystemExit("src/styles.css has no :root block to read the icon's colors from")
-    return dict(re.findall(r"^\s*--([a-z-]+): (#[0-9a-fA-F]{6});$", root.group(1), re.M))
+    block = re.search(rf"^{re.escape(selector)} \{{\n(.*?)^\}}", css, re.M | re.S)
+    if block is None:
+        raise SystemExit(f"src/styles.css has no {selector} block to read the icon's colors from")
+    return dict(re.findall(r"^\s*--([a-z-]+): (#[0-9a-fA-F]{6});$", block.group(1), re.M))
 
 
-def token(tokens: dict[str, str], name: str) -> tuple[int, int, int, int]:
+def token(tokens: dict[str, str], name: str, selector: str = DARK) -> tuple[int, int, int, int]:
     if name not in tokens:
-        raise SystemExit(f"src/styles.css has no --{name} in its :root block, and the icon is drawn in it")
+        raise SystemExit(f"src/styles.css has no --{name} in its {selector} block, and the icon is drawn in it")
     value = tokens[name]
     return (int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16), 255)
 
 
-TOKENS = light_tokens()
-PAPER = token(TOKENS, "ground")
+TOKENS = tokens_of(DARK)
+TILE = token(TOKENS, "ground")
+EDGE = token(TOKENS, "rule-hard")
 INK = token(TOKENS, "text")
-AMBER = token(TOKENS, "attention")
+EMERALD = token(TOKENS, "ok")
 
 CONTENT = 824 / 1024
+
+GRID = 32
+ORBIT = {"radius": 8.0, "weight": 3.2, "apart": 9.2, "clear": 1.1}
+ORBIT_SPAN = 0.6
+
+
+def orbit_centers() -> tuple[tuple[float, float], tuple[float, float]]:
+    half = ORBIT["apart"] / 2
+    return (GRID / 2 - half, GRID / 2), (GRID / 2 + half, GRID / 2)
+
+
+def orbit_gap() -> tuple[float, float]:
+    r, w, clear = ORBIT["radius"], ORBIT["weight"], ORBIT["clear"]
+    (ax, ay), (bx, by) = orbit_centers()
+    crossing = math.atan2(-math.sqrt(r * r - (ORBIT["apart"] / 2) ** 2), -ORBIT["apart"] / 2)
+
+    def covered(t: float) -> bool:
+        x, y = bx + r * math.cos(crossing + t), by + r * math.sin(crossing + t)
+        return abs(math.hypot(x - ax, y - ay) - r) < w / 2 + clear
+
+    def reach(side: float) -> float:
+        lo, hi = 0.0, math.pi / 2
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            if covered(side * mid):
+                lo = mid
+            else:
+                hi = mid
+        return hi
+
+    return reach(-1), reach(1)
+
+
+def orbit_arcs() -> list[tuple[float, float, float, float]]:
+    r = ORBIT["radius"]
+    (ax, ay), (bx, by) = orbit_centers()
+    h = math.sqrt(r * r - (ORBIT["apart"] / 2) ** 2)
+    before, after = orbit_gap()
+    under_a = math.atan2(h, ORBIT["apart"] / 2)
+    under_b = math.atan2(-h, -ORBIT["apart"] / 2)
+    return [
+        (ax, ay, under_a + after, under_a + math.tau - before),
+        (bx, by, under_b + after, under_b + math.tau - before),
+    ]
+
+
+ARCS = orbit_arcs()
+SCALE = ORBIT_SPAN / (2 * (ORBIT["apart"] / 2 + ORBIT["radius"] + ORBIT["weight"] / 2))
+
+
+def on_ring(x: float, y: float, ring: tuple[float, float, float, float]) -> bool:
+    cx, cy, start, end = ring
+    if abs(math.hypot(x - cx, y - cy) - ORBIT["radius"]) > ORBIT["weight"] / 2:
+        return False
+    return (math.atan2(y - cy, x - cx) - start) % math.tau <= end - start
 
 def form() -> dict[str, float]:
     ts = (ROOT / "src" / "avatars" / "form.ts").read_text()
@@ -65,15 +124,6 @@ BIG = {
     "gaze": (0.22, -0.16),
     "eye": 0.20,
     "look": (0.15, -0.11),
-    "color": AMBER,
-}
-SMALL = {
-    "span": 18.5,
-    "at": (42.6, 23.4),
-    "gaze": (-0.22, 0.16),
-    "eye": 0.22,
-    "look": (-0.13, 0.10),
-    "color": INK,
 }
 
 TAU = math.tau
@@ -119,7 +169,6 @@ class Body:
         self.k = spec["span"] / max(x1 - x0, y1 - y0)
         self.mx, self.my = (x0 + x1) / 2, (y0 + y1) / 2
         self.tx, self.ty = spec["at"]
-        self.color = spec["color"]
 
         self.w = (x1 - x0) * self.k
         self.h = (y1 - y0) * self.k
@@ -142,9 +191,6 @@ class Body:
         return (x - ex) ** 2 + (y - ey) ** 2 <= er * er
 
 
-BODIES = [Body(BIG), Body(SMALL)]
-
-
 def in_tile(x: float, y: float, inset: float = 0.0) -> bool:
     a = BOX / 2 - inset
     return (abs(x - CENTER) / a) ** CORNER_N + (abs(y - CENTER) / a) ** CORNER_N <= 1.0
@@ -158,11 +204,15 @@ def sample(px: float, py: float) -> tuple[int, int, int, int]:
     if not in_tile(x, y):
         return (0, 0, 0, 0)
     if not in_tile(x, y, RIM):
+        return EDGE
+    k = SCALE * BOX
+    gx, gy = GRID / 2 + (x - CENTER) / k, GRID / 2 + (y - CENTER) / k
+    ink, emerald = ARCS
+    if on_ring(gx, gy, emerald):
+        return EMERALD
+    if on_ring(gx, gy, ink):
         return INK
-    for body in reversed(BODIES):
-        if body.inside(x, y):
-            return PAPER if body.in_eye(x, y) else body.color
-    return PAPER
+    return TILE
 
 
 def render(size: int) -> bytes:
