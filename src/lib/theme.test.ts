@@ -130,6 +130,7 @@ describe("the gates", () => {
     "--raised": "#ffffff",
     "--sunken": "#f4f3f0",
     "--popover": "#ffffff",
+    "--page": "#f4f3f0",
     "--rule": "#e2e0da",
     "--rule-hard": "#d5d2ca",
     "--edge-control": "#e2e0da",
