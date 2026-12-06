@@ -57,7 +57,7 @@ export const SITE_READS: Record<string, SiteRead> = {
     pattern: /\n(\.avatar \{\n[\s\S]*?)\n\.avatar__says \{\n/,
   },
   SCOPE: { path: "src-tauri/src/account.rs", pattern: /\npub const SCOPE: &str = "([^"]+)";/ },
-  wordmark: { path: "design/wordmarks/eye-contact.svg" },
+  wordmark: { path: "design/wordmarks/twin-orbit.svg" },
   "install.sh": { path: "deploy/box/install.sh" },
   "guacad.service": { path: "deploy/guacad.service" },
   "docker-compose.yml": { path: "docker-compose.yml" },

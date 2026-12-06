@@ -19,7 +19,7 @@ const KEY = "guac.prefs";
 const DEFAULTS: Prefs = {
   uiScale: 100,
   surface: "system",
-  grays: "neutral",
+  grays: "obsidian",
   attention: "amber",
   contrast: "standard",
   temperature: "plain",
@@ -28,7 +28,7 @@ const DEFAULTS: Prefs = {
   readingSize: 16,
   cast: "drawn",
   showReasoning: false,
-  seasonal: true,
+  seasonal: false,
 };
 
 function withStorage(stub: Partial<Storage>, body: () => void): void {
@@ -120,7 +120,7 @@ describe("a blob that cannot be trusted", () => {
     expect(JSON.parse(localStorage.getItem(KEY) ?? "{}")).toEqual({
       ...DEFAULTS,
       surface: "dark",
-      look: 2,
+      look: 3,
     });
     expect(DEFAULT_PREFS).toEqual(DEFAULTS);
   });
@@ -156,8 +156,8 @@ describe("storage that will not cooperate", () => {
   });
 });
 
-describe("the default look this build replaced", () => {
-  const oldDefault = { ...DEFAULTS, grays: "slate", temperature: "cool" };
+describe("the default look an older build replaced", () => {
+  const oldDefault = { ...DEFAULTS, grays: "slate", temperature: "cool", seasonal: true };
 
   it("does not move a slate that was saved under this build", () => {
     savePrefs({ ...DEFAULTS, ...THEME_PRESETS.Signal!, surface: "dark" });
@@ -182,7 +182,7 @@ describe("the default look this build replaced", () => {
   });
 
   it("does not move a slate saved by a newer build", () => {
-    localStorage.setItem(KEY, JSON.stringify({ ...oldDefault, look: 3 }));
+    localStorage.setItem(KEY, JSON.stringify({ ...oldDefault, look: 2 }));
     expect(loadPrefs()).toMatchObject({ grays: "slate", temperature: "cool" });
   });
 
@@ -276,9 +276,58 @@ it("validates the reasoning display preference without coercing old or malformed
   }
 });
 
-it("keeps seasonal looks on unless they were switched off, whatever else was stored", () => {
-  expect(readPrefs({ seasonal: false }).seasonal).toBe(false);
-  for (const seasonal of [undefined, null, "false", 0, true]) {
-    expect(readPrefs({ seasonal }).seasonal).toBe(true);
+it("keeps seasonal looks off unless they were switched on, whatever else was stored", () => {
+  expect(readPrefs({ seasonal: true }).seasonal).toBe(true);
+  for (const seasonal of [undefined, null, "true", 1, false]) {
+    expect(readPrefs({ seasonal }).seasonal).toBe(false);
   }
+});
+
+describe("the default look this build replaced", () => {
+  const oldDefault = {
+    ...DEFAULTS,
+    grays: "neutral",
+    temperature: "plain",
+    seasonal: true,
+    look: 2,
+  };
+
+  it("moves an untouched look-2 default to the studio look, seasonal off, and keeps the rest", () => {
+    localStorage.setItem(KEY, JSON.stringify({ ...oldDefault, surface: "light", readingSize: 18 }));
+    expect(loadPrefs()).toEqual({ ...DEFAULTS, surface: "light", readingSize: 18 });
+  });
+
+  it("keeps grays and a temperature the operator chose, and only turns the seasonal default off", () => {
+    for (const chosen of [
+      { grays: "warm", temperature: "warm" },
+      { grays: "neutral", temperature: "cool" },
+      { grays: "avocado", temperature: "plain" },
+    ] as const) {
+      localStorage.setItem(KEY, JSON.stringify({ ...oldDefault, ...chosen, attention: "blue" }));
+      expect(loadPrefs()).toEqual({ ...DEFAULTS, ...chosen, attention: "blue", seasonal: false });
+    }
+  });
+
+  it("leaves neutral grays alone on a blob from before look 2, when they were a choice", () => {
+    localStorage.setItem(KEY, JSON.stringify({ ...oldDefault, look: 1 }));
+    expect(loadPrefs()).toMatchObject({ grays: "neutral", temperature: "plain" });
+  });
+
+  it("moves it once: seasonal looks switched back on stay on, neutral picked again stays", () => {
+    localStorage.setItem(KEY, JSON.stringify(oldDefault));
+    const moved = loadPrefs();
+    expect(moved).toMatchObject({ grays: "obsidian", seasonal: false });
+    savePrefs({ ...moved, grays: "neutral", seasonal: true });
+    expect(loadPrefs()).toMatchObject({ grays: "neutral", temperature: "plain", seasonal: true });
+  });
+
+  it("reads a mark that is not a whole number as no mark at all", () => {
+    for (const look of ["3", 2.5, null, Number.POSITIVE_INFINITY]) {
+      localStorage.setItem(
+        KEY,
+        JSON.stringify({ ...oldDefault, grays: "slate", temperature: "cool", look }),
+      );
+      expect(loadPrefs()).toMatchObject({ grays: "obsidian", seasonal: false });
+    }
+  });
 });

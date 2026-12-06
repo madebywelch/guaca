@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="design/wordmarks/eye-contact.dark.svg">
-  <img src="design/wordmarks/eye-contact.svg" alt="guaca" width="271" height="74">
+  <source media="(prefers-color-scheme: dark)" srcset="design/wordmarks/twin-orbit.dark.svg">
+  <img src="design/wordmarks/twin-orbit.svg" alt="guaca" width="251" height="56">
 </picture>
 
 **A quiet group of AI agents on your own machine. It works out of sight and tells you only what matters.**
