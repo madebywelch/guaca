@@ -10,6 +10,7 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY index.html menubar.html tsconfig.json vite.config.ts build-stamp.ts release-protocol.json ./
+COPY design/wordmarks/twin-orbit.svg ./design/wordmarks/twin-orbit.svg
 COPY src ./src
 ARG GUACA_COMMIT
 ARG GUACA_RELEASE
