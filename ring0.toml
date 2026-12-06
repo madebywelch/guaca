@@ -1,0 +1,118 @@
+[launch]
+name = "Guaca"
+sandbox_name = "guaca"
+description = "Run a remote Guaca host (guacad) in an isolated KVM microVM behind Safe YOLO egress. Connect from the Guaca desktop app or open the built-in web UI on port 8787."
+
+[compute]
+size = "small"
+region = "us-east"
+idle_hibernate_secs = 600
+hard_ttl_secs = 86400
+
+[install]
+cmd = '''
+set -eu
+MANIFEST=$(curl -fsSL https://github.com/madebywelch/guaca/releases/latest/download/guaca-release.json)
+IMAGE=$(printf '%s' "$MANIFEST" | jq -r '.image // empty')
+[ -n "$IMAGE" ] || { echo "Failed to resolve latest Guaca release image" >&2; exit 1; }
+mkdir -p /etc/guaca
+printf '%s\n' "$IMAGE" > /etc/guaca/image
+docker pull "$IMAGE"
+echo "Pulled signed image: $IMAGE"
+'''
+timeout_secs = 300
+
+[start]
+cmd = '''
+set -eu
+IMAGE=$(cat /etc/guaca/image)
+docker rm -f guacad >/dev/null 2>&1 || true
+docker run -d \
+  --name guacad \
+  --restart unless-stopped \
+  --init \
+  -p 127.0.0.1:8787:8787 \
+  -v guacad-data:/var/lib/guaca \
+  -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
+  -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+  -e NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt \
+  -e ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
+  -e OPENAI_API_KEY="${OPENAI_API_KEY:-}" \
+  -e OPENROUTER_API_KEY="${OPENROUTER_API_KEY:-}" \
+  -e GUACA_TOKEN="${GUACA_TOKEN:-}" \
+  "$IMAGE"
+
+tries=0
+until curl -fsS http://127.0.0.1:8787/health >/dev/null 2>&1; do
+  tries=$((tries + 1))
+  if [ "$tries" -ge 90 ]; then
+    docker logs --tail 40 guacad >&2 || true
+    echo "guacad failed to become healthy on 127.0.0.1:8787" >&2
+    exit 1
+  fi
+  sleep 1
+done
+
+echo "Guaca host healthy on 127.0.0.1:8787:"
+curl -fsS http://127.0.0.1:8787/health
+echo ""
+ACCESS_TOKEN=$(docker exec guacad cat /var/lib/guaca/config/token 2>/dev/null || true)
+if [ -n "$ACCESS_TOKEN" ]; then
+  echo "Guaca access key: $ACCESS_TOKEN"
+fi
+'''
+port = 8787
+health_path = "/health"
+access = "preview"
+timeout_secs = 180
+
+[egress]
+outbound = "allow"
+inbound = "ring0-only"
+allow_domains = [
+  "api.anthropic.com",
+  "api.openai.com",
+  "openrouter.ai",
+  "api.github.com",
+  "github.com",
+]
+
+[[egress.budgets]]
+domain = "api.anthropic.com"
+methods = ["POST"]
+path_prefix = "/v1/messages"
+max_requests = 600
+window_secs = 3600
+
+[[secrets]]
+name = "ANTHROPIC_API_KEY"
+env_var = "ANTHROPIC_API_KEY"
+domain = "api.anthropic.com"
+header = "x-api-key"
+path_prefix = "/v1/"
+methods = ["POST"]
+placeholder = "sk-ant-r0-placeholder"
+description = "Optional Anthropic API key. Stays in your encrypted org vault and is host-injected only on api.anthropic.com."
+required = false
+
+[[secrets]]
+name = "OPENAI_API_KEY"
+env_var = "OPENAI_API_KEY"
+domain = "api.openai.com"
+header = "Authorization"
+path_prefix = "/v1/"
+methods = ["POST", "GET"]
+placeholder = "sk-proj-r0-placeholder"
+description = "Optional OpenAI API key. Host-injected only on api.openai.com."
+required = false
+
+[[secrets]]
+name = "OPENROUTER_API_KEY"
+env_var = "OPENROUTER_API_KEY"
+domain = "openrouter.ai"
+header = "Authorization"
+path_prefix = "/api/"
+methods = ["POST", "GET"]
+placeholder = "sk-or-r0-placeholder"
+description = "Optional OpenRouter API key. Host-injected only on openrouter.ai."
+required = false
