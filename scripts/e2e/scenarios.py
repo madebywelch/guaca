@@ -1385,6 +1385,7 @@ TASK_MAP_FIT = """(() => {
     answerVisible: Boolean(optionRect && optionRect.top >= clip.top && optionRect.bottom <= clip.bottom + 1),
     more: moreRect && moreRect.top >= bounds.top && moreRect.bottom <= bounds.bottom + 1
       && getComputedStyle(more).visibility === 'visible' ? more.innerText.trim() : null,
+    compact: graph.hasAttribute('data-compact'),
     horizontal: split && roots[0].left === roots[1].left
       && roots.every(root => root.right < branches[0]?.getBoundingClientRect().left),
     connected: connector(rootNodes[0], '::after', 'borderLeftWidth', 'height')
@@ -1460,12 +1461,17 @@ def map_matrix(w: World, case: str, surface: str, names: tuple[str, ...], layout
         layouts[f"{case} {surface} {width}x{height}"] = {**fit, "rest": rest}
 
 
+MAP_GUTTER = 24
+COMPACT_BELOW = 800
+
+
 def lays_out_by_pane(d: dict, question: bool) -> bool:
-    return (d["partial"] == 0 and d["horizontal"] == (d["width"] >= HORIZONTAL_FROM)
+    wide = d["width"] >= HORIZONTAL_FROM and not (d["compact"] and d["width"] < COMPACT_BELOW)
+    return (d["partial"] == 0 and d["horizontal"] == wide
             and d["connected"] == d["horizontal"] and (not d["horizontal"] or d["centeredLead"])
             and d["transcript"] is not None and abs(d["transcript"] - min(TRANSCRIPT_WIDTH, d["width"])) <= 1
             and d["mapWidth"] <= d["width"] and d["map"] <= .4 * d["pane"] + 1 and not d["chip"]
-            and (d["viewport"][0] != 1280 or d["mapWidth"] > d["transcript"])
+            and (d["width"] < TRANSCRIPT_WIDTH + 2 * MAP_GUTTER or d["mapWidth"] > d["transcript"])
             and (d["viewport"] != [900, 920] or d["stacked"])
             and (not question or d["viewport"][0] == 700 or d["answerVisible"]))
 
@@ -4695,7 +4701,7 @@ def scenario_recall(w: World) -> None:
     no_unscripted(w)
 
 
-CALM_CAPS = {"the top bar": 3, "the sidebar header": 3, "the bottom-left corner": 2}
+CALM_CAPS = {"the top bar": 4, "the sidebar header": 3, "the bottom-left corner": 3}
 
 CALM_COUNTS = """(() => {
   const shown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
@@ -4746,14 +4752,14 @@ def scenario_calm(w: World) -> None:
     calm_world(w)
     ui = w.ui
     counts = ui.evaluate(CALM_COUNTS)
-    w.check("the top bar has at most three things to click besides the agent's name",
+    w.check("the top bar has at most four things to click besides the agent's name, the Collaboration toggle among them",
             counts["the top bar"] is not None and len(counts["the top bar"]) <= CALM_CAPS["the top bar"],
             observed=counts["the top bar"], shot=True)
     w.check("the sidebar header has at most three icons",
             counts["the sidebar header"] is not None
             and len(counts["the sidebar header"]) <= CALM_CAPS["the sidebar header"],
             observed=counts["the sidebar header"])
-    w.check("the bottom-left corner has at most two things to click",
+    w.check("the bottom-left corner has at most three things to click, the host pill among them",
             counts["the bottom-left corner"] is not None
             and len(counts["the bottom-left corner"]) <= CALM_CAPS["the bottom-left corner"],
             observed=counts["the bottom-left corner"])
@@ -4820,7 +4826,9 @@ def scenario_moved(w: World) -> None:
             and opened.get("Groups and agents") == ["click"],
             observed={name: opened.get(name) for name in ("Artifacts", "Calendar", "Groups and agents")})
 
-    place(w, "This host")
+    ui.evaluate("document.querySelector('.statusbar__host').click()")
+    w.wait("the host popover opens", lambda: ui.find("dialog", "Host"))
+    ui.click("button", "Switch host…")
     w.wait("Host settings open", lambda: ui.find("region", "Settings") and selected_tab(w) == ["Host"])
     opened["This host"] = ["click"]
     dismiss(w)
@@ -4831,7 +4839,7 @@ def scenario_moved(w: World) -> None:
     by_key = w.wait("the shortcut opens the shortcuts", lambda: ui.find("region", "Settings")
                     and selected_tab(w) == ["Shortcuts"])
     dismiss(w)
-    w.check("This host opens Host settings, and the shortcuts open from the menu and from their own keys",
+    w.check("Switch host in the host pill's popover opens Host settings, and the shortcuts open from the menu and from their own keys",
             opened["This host"] == ["click"] and bool(by_key), observed={"host": opened["This host"]})
 
     place(w, "Add a quick action")
@@ -5208,13 +5216,13 @@ SCENARIOS: dict[str, Scenario] = {
     )),
 
     "calm": Scenario(scenario_calm, "On a fresh workspace with its default agents and one question waiting, at "
-                     "1280x800, the top bar, the sidebar header and the bottom-left corner stay within three, three "
-                     "and two things to click, the sidebar says once that a question waits and no hint line sits "
-                     "under the composer; a fourth control, a second waiting count or a permanent hint fails it.",
+                     "1280x800, the top bar, the sidebar header and the bottom-left corner stay within four, three "
+                     "and three things to click, the sidebar says once that a question waits and no hint line sits "
+                     "under the composer; a fifth control, a second waiting count or a permanent hint fails it.",
     (
-        "the top bar has at most three things to click besides the agent's name",
+        "the top bar has at most four things to click besides the agent's name, the Collaboration toggle among them",
         "the sidebar header has at most three icons",
-        "the bottom-left corner has at most two things to click",
+        "the bottom-left corner has at most three things to click, the host pill among them",
         "the sidebar says once, without a menu, that a question is waiting",
         "no permanent hint line sits under the composer",
         "every model call was one the scenario scripted",
@@ -5227,7 +5235,7 @@ SCENARIOS: dict[str, Scenario] = {
         "Memory, Notebook, Routines and Profile open from the agent's menu",
         "the model that was beside the tabs is named at the head of the agent's menu",
         "Artifacts, Calendar and the Groups sheet open from the sidebar's menu and from the command menu",
-        "This host opens Host settings, and the shortcuts open from the menu and from their own keys",
+        "Switch host in the host pill's popover opens Host settings, and the shortcuts open from the menu and from their own keys",
         "quick actions are added, run and removed from the sidebar's menu",
         "the sidebar's menu is named, takes focus to its first entry, moves by arrow key and gives focus back",
         "every model call was one the scenario scripted",

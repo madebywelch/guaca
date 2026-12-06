@@ -9541,6 +9541,14 @@ button.artifacts__version[aria-pressed="true"] {
     grid-template-columns: var(--roster-w-compact) minmax(0, 1fr) var(--collab-w);
   }
 
+  .roster__time {
+    display: none;
+  }
+
+  .roster__agent[data-time] .roster__name {
+    padding-right: 0;
+  }
+
   .app[data-roster] > .topbar .topbar__places {
     gap: var(--space-1);
   }
@@ -9650,8 +9658,13 @@ button.artifacts__version[aria-pressed="true"] {
   .roster__brand,
   .roster__preview,
   .roster__time,
-  .roster__unread {
+  .roster__unread,
+  .pane__header .collab-toggle {
     display: none;
+  }
+
+  .pane__header .collab-toggle + .pane__more {
+    margin-left: auto;
   }
 
   @container frame (max-height: 30rem) {

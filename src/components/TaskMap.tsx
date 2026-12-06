@@ -505,9 +505,7 @@ export function TaskMapCard({
                 ? "Hand-off failed"
                 : "Hand-off ended"}
         </strong>
-        <span className="task-map__subject">
-          {onCollab && !map.inFlight ? "" : preview(text, SUMMARY_LENGTH)}
-        </span>
+        <span className="task-map__subject">{preview(text, SUMMARY_LENGTH)}</span>
         <span>
           {unavailable
             ? "Map could not refresh"

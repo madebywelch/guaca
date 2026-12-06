@@ -93,7 +93,6 @@
 }
 
 .task-map:has(> .handoff-marker) .task-map__summary {
-  justify-content: flex-end;
   padding-left: var(--space-3);
 }
 
