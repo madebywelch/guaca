@@ -3072,6 +3072,9 @@ def scenario_doubleclick(record: Record, scratch: Scratch) -> None:
 
 MAP_SHARE = 0.30
 SUMMARY = ("Task map", "Hand-off")
+SETTLED = "Hand-off done, "
+OLD_COPY = ("Show map", "Hide map", "Hand-off complete")
+COLLAB = "Collaboration"
 COLLEAGUES = ("Researcher", "Critic")
 HELD_FOR = 240
 
@@ -3143,10 +3146,6 @@ def scroll_lines(box: dict, top: float, bottom: float) -> int:
     if box["bottom"] > bottom + 0.5:
         return -2
     return 0
-
-
-def flipped(name: str) -> str:
-    return "Show map" if name.endswith("Hide map") else "Hide map"
 
 
 def summary_name(app: App) -> str | None:
@@ -3261,29 +3260,57 @@ def tab_to(app: App, wanted: Callable[[dict], bool], chord: str = "tab", most: i
     return now if wanted(now) else None
 
 
+def node_counts(app: App) -> list[int]:
+    return [count(app, "button", name) for name in (LEAD, *COLLEAGUES)]
+
+
+def unfolded(app: App) -> bool:
+    return node_counts(app) == [1] * (1 + len(COLLEAGUES))
+
+
+def on_strip(focus: dict) -> bool:
+    return focus.get("role") == "button" and str(focus.get("name", "")).startswith(SETTLED)
+
+
+def collab_shown(app: App) -> bool:
+    return count(app, "heading", COLLAB) == 1
+
+
+def close_collab(app: App) -> None:
+    if collab_shown(app):
+        press_in_page(app, "button", f"Close {COLLAB}")
+        wait_until("the Collaboration pane closes", lambda: not collab_shown(app) or None, 5)
+
+
+def opens_collab(record: Record, app: App, how: str, act: Callable[[], None]) -> None:
+    act()
+    focus = wait_quietly(lambda: now if collab_shown(app) and (now := focus_in(app)).get("role") == "heading"
+                         and now.get("name") == COLLAB else None, 5)
+    record.check(f"{how} opens the Collaboration pane and puts the focus in it", focus is not None,
+                 None if focus else {"shown": collab_shown(app), "focus": focus_in(app)})
+
+
 def open_map(app: App) -> None:
-    name = wait_until("the hand-off summary shows", lambda: summary_name(app), 10)
-    if name.endswith("Show map"):
+    name = wait_until("the hand-off line shows", lambda: summary_name(app), 10)
+    if not unfolded(app):
         press_in_page(app, "button", name)
-        wait_until("the map opens", lambda: (summary_name(app) or "").endswith("Hide map"), 5)
+        wait_until("the map unfolds", lambda: unfolded(app) or None, 5)
 
 
 def toggles(record: Record, app: App, how: str, act: Callable[[], None], keeps_focus: bool) -> None:
     before = summary_name(app) or ""
-    folding = before.endswith("Hide map")
+    folding = unfolded(app)
     act()
-    after = wait_quietly(lambda: now if (now := summary_name(app) or "").endswith(flipped(before)) else None, 5)
-
-    def nodes() -> list[int]:
-        return [count(app, "button", name) for name in (LEAD, *COLLEAGUES)]
-
-    shown = wait_quietly(lambda: nodes() == [0 if folding else 1] * (1 + len(COLLEAGUES)) or None, 5)
+    shown = wait_quietly(lambda: node_counts(app) == [0 if folding else 1] * (1 + len(COLLEAGUES)) or None, 5)
+    after = summary_name(app) or ""
     focus = focus_in(app)
-    kept = not keeps_focus or (focus.get("role") == "button" and str(focus.get("name", "")).startswith("Hand-off"))
-    passed = after is not None and shown is not None and kept
-    record.check(f"{how} {'folds' if folding else 'unfolds'} the settled map, "
-                 f"{'hiding' if folding else 'showing'} every node" + (" and keeps focus on the summary" if keeps_focus else ""),
-                 passed, None if passed else {"before": before, "after": summary_name(app), "nodes": nodes(), "focus": focus})
+    kept = not keeps_focus or on_strip(focus)
+    stayed = not collab_shown(app)
+    passed = shown is not None and after.startswith(SETTLED) and kept and stayed
+    record.check(f"{how} {'folds' if folding else 'unfolds'} the settled map in place, "
+                 f"{'hiding' if folding else 'showing'} every node" + (" and keeps focus on the line" if keeps_focus else ""),
+                 passed, None if passed else {"before": before, "after": after, "nodes": node_counts(app),
+                                              "focus": focus, "collaboration": stayed is False})
 
 
 def map_shape(app: App) -> dict:
@@ -3320,43 +3347,50 @@ def scenario_taskmap(record: Record, scratch: Scratch) -> None:
                      whole_below(reply, shown, log), None if whole_below(reply, shown, log) else
                      {"message": reply, "map": shown, "log": log})
         held.release.set()
-        wait_until("the hand-off settles", lambda: (summary_name(app) or "").startswith("Hand-off"), 60)
-        open_map(app)
+        wait_until("the hand-off settles", lambda: (summary_name(app) or "").startswith(SETTLED), 60)
+        name = summary_name(app) or ""
+        quiet = (name.startswith(f"{SETTLED}{len(COLLEAGUES)} of {len(COLLEAGUES)} answered: ")
+                 and not any(word in name for word in OLD_COPY))
+        record.check("settled, the hand-off is one quiet line named for its state and count, with no Show map or Hide map",
+                     quiet, name)
+        placed(app, [*app.placement[1], *held_still("the settled line holds still", lambda: settled_points(app))])
+        record.observe(f"at {DEFAULT[0]} by {DEFAULT[1]} the column is this many points wide", column_widths(app))
+        close_collab(app)
+        box = into_view(app, lambda: shown_box(app, "button", summary_name(app) or ""), "scrolling to the line")
+        record.check("the hand-off line can be scrolled into view", box is not None, stop=True)
+        assert box
+        opens_collab(record, app, f"at {DEFAULT[0]} by {DEFAULT[1]} a real click on the line",
+                     lambda: real_click(app, *center(screen_rect(window_frame(app), box)), "clicking the line"))
+        close_collab(app)
+        record.check("Tab reaches the hand-off line", tab_to(app, on_strip) is not None, focus_in(app), stop=True)
+        opens_collab(record, app, f"at {DEFAULT[0]} by {DEFAULT[1]} Return on the line", lambda: real_key(app, "return"))
+        close_collab(app)
+        form_at_width(record, app, GRAPH_FROM, DEFAULT[1])
         placed(app, [*app.placement[1], *held_still("the settled map holds still", lambda: settled_points(app))])
         for _ in range(2):
-            box = into_view(app, lambda: shown_box(app, "button", summary_name(app) or ""), "scrolling to the summary")
-            record.check("the hand-off summary can be scrolled into view", box is not None, stop=True)
+            box = into_view(app, lambda: shown_box(app, "button", summary_name(app) or ""), "scrolling to the line")
+            record.check("where the pane cannot open, the hand-off line can be scrolled into view", box is not None,
+                         stop=True)
             assert box
-            toggles(record, app, "a real click on the summary",
-                    lambda: real_click(app, *center(screen_rect(window_frame(app), box)), "clicking the summary"), False)
-
-        def on_summary(focus: dict) -> bool:
-            return focus.get("role") == "button" and str(focus.get("name", "")).startswith("Hand-off")
-
-        record.check("Tab reaches the hand-off summary", tab_to(app, on_summary) is not None, focus_in(app), stop=True)
+            toggles(record, app, "where the pane cannot open, a real click on the line",
+                    lambda: real_click(app, *center(screen_rect(window_frame(app), box)), "clicking the line"), False)
+        record.check("Tab reaches the hand-off line", tab_to(app, on_strip) is not None, focus_in(app), stop=True)
         for _ in range(2):
-            toggles(record, app, "Return on the summary", lambda: real_key(app, "return"), True)
+            toggles(record, app, "where the pane cannot open, Return on the line", lambda: real_key(app, "return"), True)
         open_map(app)
-        shape = held_still("the open map holds still", lambda: map_shape(app))
-        widths = column_widths(app)
-        record.observe(f"at {DEFAULT[0]} by {DEFAULT[1]} the column is this many points wide", widths)
-        graph = shape["form"] == "graph" and widths["content"] >= GRAPH_FROM
-        record.check(f"at {DEFAULT[0]} by {DEFAULT[1]} the map is a graph, the colleagues beside the brief, "
-                     f"in a column whose content box is at least {GRAPH_FROM} points wide", graph,
-                     widths if graph else {**widths, **shape})
         for name in (LEAD, *COLLEAGUES):
             box = into_view(app, lambda: shown_box(app, "button", name), f"scrolling to {name}")
             record.check(f"in the graph scrolling brings {name}'s node into view", box is not None,
                          None if box else {"shown": count(app, "button", name)})
-        if not on_summary(focus_in(app)):
-            tab_to(app, on_summary)
+        if not on_strip(focus_in(app)):
+            tab_to(app, on_strip)
         seen: list[str] = []
 
         def reached(focus: dict) -> bool:
             seen.append(str(focus.get("name")))
             return all(name in seen for name in (LEAD, *COLLEAGUES))
 
-        record.check(f"Tab from the summary reaches {LEAD}, {COLLEAGUES[0]} and {COLLEAGUES[1]} by name",
+        record.check(f"Tab from the line reaches {LEAD}, {COLLEAGUES[0]} and {COLLEAGUES[1]} by name",
                      tab_to(app, reached, most=12) is not None, {"focus order": seen})
         back = tab_to(app, lambda focus: (focus.get("role"), focus.get("name")) == ("button", COLLEAGUES[0]),
                       "shift+tab", 8)
@@ -3367,7 +3401,6 @@ def scenario_taskmap(record: Record, scratch: Scratch) -> None:
         record.check(f"Return on {COLLEAGUES[0]} opens {COLLEAGUES[0]}'s conversation", opened is not None,
                      None if opened else client.page("main", do="view"))
         open_agent(app, host, LEAD)
-        form_at_width(record, app, GRAPH_FROM, DEFAULT[1])
         form_at_width(record, app, GRAPH_FROM - 1, DEFAULT[1])
         placed_for_pane(app, COMPACT)
         open_map(app)
@@ -3382,12 +3415,12 @@ def scenario_taskmap(record: Record, scratch: Scratch) -> None:
             box = into_view(app, lambda: shown_box(app, "button", name), f"scrolling to {name}")
             record.check(f"at {COMPACT[0]} by {COMPACT[1]} scrolling brings {name}'s row into view", box is not None,
                          None if box else {"shown": count(app, "button", name)})
-        box = into_view(app, lambda: shown_box(app, "button", summary_name(app) or ""), "scrolling to the summary")
-        record.check("in the list the hand-off summary can be scrolled into view", box is not None, stop=True)
-        if not on_summary(focus_in(app)):
-            tab_to(app, on_summary)
+        box = into_view(app, lambda: shown_box(app, "button", summary_name(app) or ""), "scrolling to the line")
+        record.check("in the list the hand-off line can be scrolled into view", box is not None, stop=True)
+        if not on_strip(focus_in(app)):
+            tab_to(app, on_strip)
         seen.clear()
-        record.check(f"in the list Tab from the summary reaches {LEAD}, {COLLEAGUES[0]} and {COLLEAGUES[1]} by name",
+        record.check(f"in the list Tab from the line reaches {LEAD}, {COLLEAGUES[0]} and {COLLEAGUES[1]} by name",
                      tab_to(app, reached, most=12) is not None, {"focus order": seen})
 
 
@@ -3462,7 +3495,7 @@ SUMMARIES: dict[str, str] = {
     "lights": "Screen: at 1280 by 820, at 900 by 600 and on the first run, no window light overlaps a control or heading in the top band, and a real click on each control there lands on it and leaves the window where it was.",
     "dragstrips": "Screen: at 1280 by 820, at 900 by 600 and on the first run, a real drag from an empty point in each drag strip moves the window by the drag, and one that starts on a button or the agent's name does not.",
     "doubleclick": "Screen: a real double-click on an empty point of the window's head zooms, minimizes or leaves the window as this Mac's title bar setting says, read and never written.",
-    "taskmap": "Screen: a hand-off held in flight pins a map that takes at most 30% of the pane body; settled, real clicks and Return fold and unfold it, Tab reaches each node and Return opens Researcher; at 900 by 600 it is the stacked list and every colleague scrolls into view.",
+    "taskmap": "Screen: a hand-off held in flight pins a map that takes at most 30% of the pane body; settled, it is one quiet line that a real click or Return turns into the Collaboration pane at 1280 wide and unfolds in place under 64rem, Tab reaches each node and Return opens Researcher; at 900 by 600 it is the stacked list and every colleague scrolls into view.",
 }
 
 

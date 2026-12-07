@@ -1835,34 +1835,68 @@ class TaskMapTests(unittest.TestCase):
         self.assertIsNone(probe.map_form(lead, [page_box(300, 260, 100, 24), page_box(340, 330, 90, 24)]))
         self.assertIsNone(probe.map_form(lead, [page_box(620, 240, 100, 24), page_box(620, 300, 90, 24)]))
 
-    def toggled(self, before, after, nodes, focus, keeps_focus):
+    LINE = "Hand-off done, 2 of 2 answered: Manager → Researcher, Critic · 2m. Done: offer A is cheaper."
+
+    def toggled(self, before, after, focus, keeps_focus, collab=0, name=LINE):
         record = probe.Record("taskmap", 1, [])
-        names = iter([before, after, after, after])
-        with patch.object(probe, "summary_name", side_effect=lambda app: next(names)), \
-             patch.object(probe, "count", side_effect=lambda app, role, name: nodes[name]), \
+        nodes = dict(before)
+
+        def counted(app, role, wanted):
+            return collab if role == "heading" else nodes[wanted]
+
+        with patch.object(probe, "summary_name", return_value=name), \
+             patch.object(probe, "count", side_effect=counted), \
              patch.object(probe, "focus_in", return_value=focus), \
              patch.object(probe, "wait_quietly", side_effect=lambda check, _: check() or None):
-            probe.toggles(record, Mock(), "Return on the summary", lambda: None, keeps_focus)
+            probe.toggles(record, Mock(), "Return on the line", lambda: nodes.update(after), keeps_focus)
         return record
 
     def test_a_fold_that_leaves_a_node_shown_or_an_unfold_that_brings_one_back_missing_fails(self):
         hidden = {"Manager": 0, "Researcher": 0, "Critic": 0}
         shown = {"Manager": 1, "Researcher": 1, "Critic": 1}
-        summary = {"role": "button", "name": "Hand-off complete"}
-        hide, show = "Hand-off completeHide map", "Hand-off completeShow map"
-        self.assertTrue(self.toggled(hide, show, hidden, summary, True).passed)
-        self.assertTrue(self.toggled(show, hide, shown, summary, True).passed)
-        self.assertFalse(self.toggled(hide, show, {**hidden, "Critic": 1}, summary, True).passed)
-        self.assertFalse(self.toggled(show, hide, {**shown, "Researcher": 0}, summary, True).passed)
+        line = {"role": "button", "name": self.LINE}
+        self.assertTrue(self.toggled(shown, hidden, line, True).passed)
+        self.assertTrue(self.toggled(hidden, shown, line, True).passed)
+        self.assertFalse(self.toggled(shown, {**hidden, "Critic": 1}, line, True).passed)
+        self.assertFalse(self.toggled(hidden, {**shown, "Researcher": 0}, line, True).passed)
 
-    def test_return_that_moves_focus_off_the_summary_fails_and_a_click_need_not_keep_it(self):
+    def test_a_line_that_opens_the_pane_or_loses_its_settled_name_does_not_count_as_folding_in_place(self):
         hidden = {"Manager": 0, "Researcher": 0, "Critic": 0}
-        hide, show = "Hand-off completeHide map", "Hand-off completeShow map"
+        shown = {"Manager": 1, "Researcher": 1, "Critic": 1}
+        line = {"role": "button", "name": self.LINE}
+        record = self.toggled(hidden, shown, line, True, collab=1)
+        self.assertFalse(record.passed)
+        self.assertTrue(record.steps[-1]["detail"]["collaboration"])
+        self.assertFalse(self.toggled(hidden, shown, line, True, name="Hand-off completeShow map").passed)
+
+    def test_return_that_moves_focus_off_the_line_fails_and_a_click_need_not_keep_it(self):
+        hidden = {"Manager": 0, "Researcher": 0, "Critic": 0}
+        shown = {"Manager": 1, "Researcher": 1, "Critic": 1}
         send = {"role": "button", "name": "Send"}
-        record = self.toggled(hide, show, hidden, send, True)
+        record = self.toggled(shown, hidden, send, True)
         self.assertFalse(record.passed)
         self.assertEqual(record.steps[-1]["detail"]["focus"], send)
-        self.assertTrue(self.toggled(hide, show, hidden, send, False).passed)
+        self.assertTrue(self.toggled(shown, hidden, send, False).passed)
+
+    def opened(self, shown, focus):
+        record = probe.Record("taskmap", 1, [])
+        with patch.object(probe, "count", side_effect=lambda app, role, name: int(shown and role == "heading")), \
+             patch.object(probe, "focus_in", return_value=focus), \
+             patch.object(probe, "wait_quietly", side_effect=lambda check, _: check() or None):
+            probe.opens_collab(record, Mock(), "a real click on the line", lambda: None)
+        return record
+
+    def test_at_full_width_the_line_counts_only_when_the_pane_opens_with_the_focus_on_its_heading(self):
+        heading = {"role": "heading", "name": "Collaboration"}
+        self.assertTrue(self.opened(True, heading).passed)
+        self.assertFalse(self.opened(False, heading).passed)
+        self.assertFalse(self.opened(True, {"role": "button", "name": self.LINE}).passed)
+
+    def test_the_settled_line_is_found_by_its_state_and_focus_on_it_is_read_by_name(self):
+        self.assertTrue(probe.on_strip({"role": "button", "name": self.LINE}))
+        self.assertFalse(probe.on_strip({"role": "button", "name": "Hand-off completeShow map"}))
+        self.assertFalse(probe.on_strip({"role": "heading", "name": self.LINE}))
+        self.assertFalse(any(word in self.LINE for word in probe.OLD_COPY))
 
     def test_scrolling_heads_toward_a_row_until_it_is_inside_the_body(self):
         self.assertEqual(probe.scroll_lines(page_box(0, 700, 10, 30), 56, 560), -2)
@@ -1883,17 +1917,13 @@ class TaskMapTests(unittest.TestCase):
         self.assertEqual(place.call_args.args[1], probe.pane_points(tabs, log))
 
     def test_the_settled_summary_and_every_node_shown_are_kept_clear_after_the_hand_off_settles(self):
-        boxes = {"Hand-off completelease2 of 2 answeredHide map": page_box(260, 400, 600, 40),
+        boxes = {self.LINE: page_box(260, 400, 600, 40),
                  "Manager": page_box(300, 460, 90, 24), "Researcher": page_box(620, 460, 100, 24)}
         app = Mock(client=Mock(page=Mock(side_effect=lambda window, do, role=None, name=None: (
             {"names": list(boxes), "count": int(name in boxes)} if do == "find" else boxes[name]))))
         self.assertEqual(probe.settled_points(app), [("the hand-off summary", 560.0, 420.0),
                                                      ("Manager's node", 345.0, 472.0),
                                                      ("Researcher's node", 670.0, 472.0)])
-
-    def test_the_summary_flips_between_show_and_hide(self):
-        self.assertEqual(probe.flipped("Hand-off completelease2 of 2 answeredHide map"), "Show map")
-        self.assertEqual(probe.flipped("Hand-off completelease2 of 2 answeredShow map"), "Hide map")
 
     def test_the_lead_hands_off_to_both_colleagues_whose_replies_wait_for_release(self):
         scratch = probe.Scratch()
