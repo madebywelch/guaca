@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AgentAvatar } from "../avatars/AgentAvatar";
+import { markerLine } from "../lib/collab";
 import { useDismiss } from "../lib/dismiss";
 import { focusWriting } from "../lib/focus";
 import { useShown } from "../lib/held";
@@ -19,6 +20,7 @@ import {
   type TaskRecord,
 } from "../lib/types";
 import { FileCard } from "./FileCard";
+import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
 import "./TaskMap.css";
 
@@ -242,6 +244,7 @@ export function TaskMapCard({
   unavailable,
   retired = false,
   onReading,
+  onCollab,
 }: {
   map: MapData;
   lookups: Lookups;
@@ -252,6 +255,7 @@ export function TaskMapCard({
   unavailable?: "retry" | "oversized";
   retired?: boolean;
   onReading?: (map?: MapData) => void;
+  onCollab?: () => void;
 }) {
   const [detail, setDetail] = useState<
     "colleagues" | "brief" | { name: string; message: Envelope }
@@ -463,6 +467,34 @@ export function TaskMapCard({
       onKeyDown={onKeyDown}
       data-in-flight={map.inFlight || undefined}
     >
+      {onCollab && !map.inFlight && (
+        <button
+          type="button"
+          className="handoff-marker"
+          title="Show in Collaboration"
+          onClick={onCollab}
+        >
+          <span className="handoff-marker__faces" aria-hidden="true">
+            {map.branches.slice(0, 2).map((branch) => {
+              const peer = lookups.byId(branch.agentId);
+              return peer ? (
+                <AgentAvatar
+                  key={branch.agentId}
+                  avatar={peer.avatar}
+                  color={peer.color}
+                  size="xs"
+                  seed={peer.id}
+                  title=""
+                />
+              ) : null;
+            })}
+          </span>
+          <span className="handoff-marker__line">
+            {markerLine(map, (id) => lookups.byId(id)?.name ?? "An agent", Date.now())}
+          </span>
+          <Icon name="panel" size={16} />
+        </button>
+      )}
       <button type="button" className="task-map__summary" aria-expanded={open} onClick={onToggle}>
         <strong>
           {map.inFlight || checking || unavailable

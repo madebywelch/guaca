@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentAvatar } from "../avatars/AgentAvatar";
+import { useCollab, useWide } from "../lib/collab";
 import { dismissing, rememberDismissOpener } from "../lib/dismiss";
 import { waitingQuestion } from "../lib/field";
 import { focusQuestion, focusWriting } from "../lib/focus";
@@ -38,6 +39,7 @@ import { MessageItem, ResultItem, StreamingMessage, WhenRow } from "./MessageIte
 import { PairThread } from "./PairThread";
 import { SeasonGarland } from "./Seasonal";
 import { ActiveTaskMaps, TaskMapCard, useTaskMaps } from "./TaskMap";
+import { CollabToggle } from "./TopBar";
 import { TrailRow } from "./Trail";
 import { TurnWork } from "./TurnWork";
 import { HandoffRow, RefusedRow, WritingRow } from "./WireRow";
@@ -135,6 +137,11 @@ export function ChannelView({
     checking,
     retry,
   } = useTaskMaps(channel, messages, runs);
+  const publish = useCollab((s) => s.publish);
+  const revealCollab = useCollab((s) => s.reveal);
+  const wide = useWide();
+  useEffect(() => publish(channel, taskMaps), [publish, channel, taskMaps]);
+  const showCollab = () => revealCollab(wide);
   const shown = runs === null ? rows : withResults(rows, new Set(runs.split(" ")), results);
   const asked = useMemo((): Asked | null => {
     let last: Row | undefined;
@@ -234,6 +241,7 @@ export function ChannelView({
             </div>
             {onView && <AgentTabs agent={agent} view={view} onView={onView} />}
             {paused && <span className="pane__flag">Paused</span>}
+            {view === "conversation" && <CollabToggle />}
             <button
               type="button"
               className="pane__more"
@@ -343,6 +351,7 @@ export function ChannelView({
                         lookups={lookups}
                         open={unfolded.has(endedMap.runId)}
                         onToggle={() => toggle(endedMap.runId)}
+                        onCollab={showCollab}
                         checking={checking.has(endedMap.runId)}
                         unavailable={unavailableMap}
                       />
@@ -366,6 +375,7 @@ export function ChannelView({
                             map={resultMap}
                             lookups={lookups}
                             delivered
+                            onCollab={showCollab}
                             open={unfolded.has(resultMap.runId)}
                             onToggle={() => toggle(resultMap.runId)}
                           />

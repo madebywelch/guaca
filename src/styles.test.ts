@@ -1115,6 +1115,27 @@ describe("the new window's surfaces", () => {
   });
 });
 
+describe("the Collaboration pane", () => {
+  it("takes a third named column only in a wide window, and lies over the page in a narrow one", () => {
+    const wide = [...css.matchAll(/\.app\[data-roster\]\[data-collab="wide"\] \{([^}]*)\}/g)].map(
+      (m) => m[1] ?? "",
+    );
+    expect(wide).toHaveLength(2);
+    expect(wide[0]).toContain("var(--roster-w) minmax(0, 1fr) var(--collab-w)");
+    expect(wide[1]).toContain("var(--roster-w-compact) minmax(0, 1fr) var(--collab-w)");
+    for (const rule of wide) expect(rule).not.toMatch(/\d+rem/);
+    const app = nest("app");
+    app.setAttribute("data-roster", "");
+    app.setAttribute("data-collab", "over");
+    const pane = document.createElement("aside");
+    pane.className = "collab";
+    app.append(pane);
+    expect(getComputedStyle(pane).position).toBe("fixed");
+    app.setAttribute("data-collab", "wide");
+    expect(getComputedStyle(pane).position).not.toBe("fixed");
+  });
+});
+
 describe("the waiting count", () => {
   const tray = readFileSync(join(process.cwd(), "scripts/make-tray.py"), "utf8");
   const trayInk = (name: string) => {

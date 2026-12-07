@@ -1,15 +1,62 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentAvatar } from "../avatars/AgentAvatar";
+import { type Preview, previewOf } from "../lib/collab";
 import { dueQuestions } from "../lib/frame";
 import { useShown } from "../lib/held";
+import { api } from "../lib/ipc";
 import { formatCombo, IS_MAC } from "../lib/keybinds";
 import { newestByAgent } from "../lib/outcomes";
 import { numbered } from "../lib/rail";
 import { useStore } from "../lib/store";
-import { useNow } from "../lib/time";
+import { clockLabel, midnight, useNow } from "../lib/time";
 import { useTouchScreen } from "../lib/touch";
-import type { AgentId } from "../lib/types";
+import type { AgentCard, AgentId } from "../lib/types";
+import { Wordmark } from "./Brand";
 import { SeasonGreeting, SeasonScene } from "./Seasonal";
+
+const URGENT = new Set(["Has a question", "Needs attention", "Task failed", "Working", "Paused"]);
+
+export function rowTime(at: number, now: number): string {
+  const days = Math.round((midnight(now) - midnight(at)) / 86_400_000);
+  if (days <= 0) return clockLabel(at);
+  if (days < 7) return new Date(at).toLocaleDateString([], { weekday: "short" });
+  return new Date(at).toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+const PREVIEW_READ = 8;
+
+function usePreviews(agents: readonly AgentCard[]): Record<AgentId, Preview | null> {
+  const messages = useStore((s) => s.messages);
+  const lastActive = useStore((s) => s.lastActive);
+  const [read, setRead] = useState<Record<AgentId, Preview | null>>({});
+  const asked = useRef(new Map<AgentId, number>());
+  const nameOf = (id: AgentId) => agents.find((agent) => agent.id === id)?.name;
+  useEffect(() => {
+    if (typeof api.channelMessages !== "function") return;
+    for (const agent of agents) {
+      const active = lastActive[agent.id];
+      if (messages[agent.id] || active === undefined || asked.current.get(agent.id) === active)
+        continue;
+      asked.current.set(agent.id, active);
+      const id = agent.id;
+      const names = agents.map(({ id, name }) => [id, name] as const);
+      void api.channelMessages(id, PREVIEW_READ).then(
+        (found) =>
+          setRead((held) => ({
+            ...held,
+            [id]: previewOf(found, id, (one) => names.find(([key]) => key === one)?.[1]),
+          })),
+        () => asked.current.delete(id),
+      );
+    }
+  }, [agents, messages, lastActive]);
+  const shown: Record<AgentId, Preview | null> = {};
+  for (const agent of agents) {
+    const loaded = messages[agent.id];
+    shown[agent.id] = loaded ? previewOf(loaded, agent.id, nameOf) : (read[agent.id] ?? null);
+  }
+  return shown;
+}
 
 export function ConversationRoster({
   onOpen,
@@ -35,6 +82,7 @@ export function ConversationRoster({
   const asking = new Set([...pending, ...stuck, ...filed].map((one) => one.agentId));
   const working = new Set(running.map((one) => one.agentId));
   const newest = newestByAgent(outcomes);
+  const previews = usePreviews(agents);
   const order = numbered(agents, groups).map((agent, index) => {
     const state = activity[agent.id]?.state;
     const result = newest[agent.id]?.status;
@@ -53,7 +101,9 @@ export function ConversationRoster({
                 : "Idle";
     const key =
       index < 9 && !touch ? formatCombo({ key: String(index + 1), mod: true }) : undefined;
-    return { agent, index, status, key };
+    const preview = previews[agent.id] ?? null;
+    const unread = result !== undefined && newest[agent.id]?.seenAt === null;
+    return { agent, index, status, key, preview, unread };
   });
   const sections = groups.map((group) => ({
     id: group.id,
@@ -74,6 +124,9 @@ export function ConversationRoster({
 
   return (
     <div className="roster">
+      <div className="roster__brand" data-tauri-drag-region>
+        <Wordmark />
+      </div>
       <nav
         className="roster__nav"
         aria-label="Agent conversations"
@@ -101,41 +154,62 @@ export function ConversationRoster({
             <section key={id} aria-label={name}>
               <h2 className="roster__group">{name}</h2>
               <ul className="roster__list">
-                {rows.map(({ agent, index, status, key }) => (
-                  <li key={agent.id}>
-                    <button
-                      type="button"
-                      className="roster__agent"
-                      aria-label={`${agent.name}, ${status}`}
-                      aria-current={agent.id === selected ? "page" : undefined}
-                      aria-keyshortcuts={
-                        index < 9 ? `Meta+${index + 1} Control+${index + 1}` : undefined
-                      }
-                      onClick={() => onOpen(agent.id)}
-                      data-status={status}
-                    >
-                      <AgentAvatar
-                        avatar={agent.avatar}
-                        color={agent.color}
-                        activity={activity[agent.id]}
-                        lifecycle={agent.lifecycle}
-                        work={trail[agent.id]}
-                        escalated={stuck.some((one) => one.agentId === agent.id)}
-                        finishedAt={finishedAt[agent.id]}
-                        seed={agent.id}
-                        size="sm"
-                        title=""
-                      />
-                      <span className="roster__label">
-                        <span className="roster__name" title={agent.name}>
-                          {agent.name}
-                        </span>
-                        {status !== "Idle" && <span className="roster__status">{status}</span>}
+                {rows.map(({ agent, index, status, key, preview, unread }) => {
+                  const line =
+                    preview && !URGENT.has(status) ? (
+                      <span className="roster__preview" title={preview.text}>
+                        {preview.text}
                       </span>
-                      {key && <kbd>{key}</kbd>}
-                    </button>
-                  </li>
-                ))}
+                    ) : status !== "Idle" ? (
+                      <span className="roster__status">{status}</span>
+                    ) : null;
+                  return (
+                    <li key={agent.id}>
+                      <button
+                        type="button"
+                        className="roster__agent"
+                        aria-label={`${agent.name}, ${status}`}
+                        aria-current={agent.id === selected ? "page" : undefined}
+                        aria-keyshortcuts={
+                          index < 9 ? `Meta+${index + 1} Control+${index + 1}` : undefined
+                        }
+                        onClick={() => onOpen(agent.id)}
+                        data-status={status}
+                        data-quiet={line ? undefined : ""}
+                        data-time={preview ? "" : undefined}
+                      >
+                        <AgentAvatar
+                          avatar={agent.avatar}
+                          color={agent.color}
+                          activity={activity[agent.id]}
+                          lifecycle={agent.lifecycle}
+                          work={trail[agent.id]}
+                          escalated={stuck.some((one) => one.agentId === agent.id)}
+                          finishedAt={finishedAt[agent.id]}
+                          seed={agent.id}
+                          size="sm"
+                          title=""
+                        />
+                        <span className="roster__label">
+                          <span className="roster__name" title={agent.name}>
+                            {agent.name}
+                          </span>
+                          {line}
+                        </span>
+                        {preview && (
+                          <time
+                            className="roster__time"
+                            dateTime={new Date(preview.at).toISOString()}
+                          >
+                            {rowTime(preview.at, now)}
+                          </time>
+                        )}
+                        {unread && <span className="roster__unread" aria-hidden="true" />}
+                        {key && <kbd>{key}</kbd>}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           ))}

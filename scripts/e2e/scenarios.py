@@ -817,6 +817,7 @@ SETTINGS_PAGE = """
   return {
     navScrolls: nav.scrollHeight > nav.clientHeight,
     tabs: tabs.length,
+    groups: [...nav.querySelectorAll('.settings__group-name')].map((name) => name.textContent),
     tabsShown: tabs.filter((t) => { const [top, bottom] = box(t); return top >= 0 && bottom <= innerHeight; }).length,
     navTop: Math.round(nav.getBoundingClientRect().top),
     paneScrolls: pane.scrollHeight > pane.clientHeight,
@@ -886,6 +887,9 @@ def scenario_settings(w: World) -> None:
     w.check("at 1280x820 and 900x700 the section list shows all fourteen sections without scrolling",
             all(not f["navScrolls"] and f["tabs"] == 14 and f["tabsShown"] == 14 for f in fits.values()),
             observed=fits)
+    w.check("the fourteen sections sit under five groups: Agents, Host, Appearance, Notifications and About",
+            ui.evaluate(SETTINGS_PAGE)["groups"] == ["Agents", "Host", "Appearance", "Notifications", "About"],
+            observed=ui.evaluate(SETTINGS_PAGE)["groups"])
 
     ui.click("tab", "Appearance")
     w.wait("the Appearance pane is shown", lambda: ui.find("heading", "Appearance"))
@@ -1381,6 +1385,7 @@ TASK_MAP_FIT = """(() => {
     answerVisible: Boolean(optionRect && optionRect.top >= clip.top && optionRect.bottom <= clip.bottom + 1),
     more: moreRect && moreRect.top >= bounds.top && moreRect.bottom <= bounds.bottom + 1
       && getComputedStyle(more).visibility === 'visible' ? more.innerText.trim() : null,
+    compact: graph.hasAttribute('data-compact'),
     horizontal: split && roots[0].left === roots[1].left
       && roots.every(root => root.right < branches[0]?.getBoundingClientRect().left),
     connected: connector(rootNodes[0], '::after', 'borderLeftWidth', 'height')
@@ -1456,18 +1461,37 @@ def map_matrix(w: World, case: str, surface: str, names: tuple[str, ...], layout
         layouts[f"{case} {surface} {width}x{height}"] = {**fit, "rest": rest}
 
 
+MAP_GUTTER = 24
+COMPACT_BELOW = 800
+
+
 def lays_out_by_pane(d: dict, question: bool) -> bool:
-    return (d["partial"] == 0 and d["horizontal"] == (d["width"] >= HORIZONTAL_FROM)
+    wide = d["width"] >= HORIZONTAL_FROM and not (d["compact"] and d["width"] < COMPACT_BELOW)
+    return (d["partial"] == 0 and d["horizontal"] == wide
             and d["connected"] == d["horizontal"] and (not d["horizontal"] or d["centeredLead"])
             and d["transcript"] is not None and abs(d["transcript"] - min(TRANSCRIPT_WIDTH, d["width"])) <= 1
             and d["mapWidth"] <= d["width"] and d["map"] <= .4 * d["pane"] + 1 and not d["chip"]
-            and (d["viewport"][0] != 1280 or d["mapWidth"] > d["transcript"])
+            and (d["width"] < TRANSCRIPT_WIDTH + 2 * MAP_GUTTER or d["mapWidth"] > d["transcript"])
             and (d["viewport"] != [900, 920] or d["stacked"])
             and (not question or d["viewport"][0] == 700 or d["answerVisible"]))
 
 
 def opens_remainder(d: dict, names: tuple[str, ...]) -> bool:
     return sorted(d["names"] + d["rest"]) == sorted(names) and not set(d["names"]) & set(d["rest"])
+
+
+HOST_WORDS = ("Host", "host", "healthy", "Healthy", "Ring0", "This Mac", "/health", "Last heard", "Switch")
+COLLAB_RAIL = """(() => {
+  const rail = document.querySelector('aside.collab');
+  if (!rail) return null;
+  return {
+    text: rail.innerText,
+    steps: rail.querySelectorAll('.collab__step').length,
+    words: [...rail.querySelectorAll('.collab__word')].map(word => word.innerText),
+    people: [...rail.querySelectorAll('.collab__person .collab__role')].map(role => role.innerText),
+    hostParts: rail.querySelectorAll('.host-dot, .host-pill, .host-pop, .statusbar__host').length,
+  };
+})()"""
 
 
 def scenario_handoff(w: World) -> None:
@@ -1645,6 +1669,40 @@ def scenario_handoff(w: World) -> None:
     ui.click("button", "Close")
     ui.click("button", "Hand-off complete", exact=False)
     w.wait("the opened hand-off folds again", lambda: not card_text(w))
+
+    rail = ui.evaluate(COLLAB_RAIL)
+    w.check("the Collaboration pane chains the hand-off to both colleagues and names who took part",
+            rail and rail["steps"] == 2 and all("answered" in step for step in rail["words"])
+            and rail["people"][:1] == ["Lead"] and len(rail["people"]) == 3,
+            observed=rail, shot=True)
+    w.check("the Collaboration pane holds no host information",
+            rail and not any(word in rail["text"] for word in HOST_WORDS) and not rail["hostParts"],
+            observed=rail and rail["text"])
+    ui.click("button", "Close Collaboration")
+    w.wait("the Collaboration pane closes", lambda: not ui.evaluate(COLLAB_RAIL))
+    ui.evaluate("document.querySelector('.pane__scroll .handoff-marker').click()")
+    w.wait("the hand-off marker brings the pane back", lambda: ui.evaluate(COLLAB_RAIL))
+    w.check("the one-line hand-off marker opens the Collaboration pane and puts the focus in it",
+            ui.evaluate("document.activeElement?.closest('.collab') !== null")
+            and ui.evaluate("document.querySelector('.pane__scroll .handoff-marker').innerText").count("\n") == 0,
+            observed=ui.evaluate("document.querySelector('.pane__scroll .handoff-marker').innerText"))
+    ui.evaluate("document.querySelector('.statusbar__host').click()")
+    w.wait("the host popover opens", lambda: ui.find("dialog", "Host"))
+    popover = ui.evaluate("""(() => {
+  const pill = document.querySelector('.statusbar__host').getBoundingClientRect();
+  const pop = document.querySelector('.host-pop').getBoundingClientRect();
+  const roster = document.querySelector('.roster').getBoundingClientRect();
+  return {text: document.querySelector('.host-pop').innerText, above: pop.bottom <= pill.top,
+          left: pop.left >= roster.left && pop.right <= roster.right,
+          inRail: Boolean(document.querySelector('.collab .host-pop, .collab .statusbar__host'))};
+})()""")
+    w.check("the host pill opens a popover above it, in the sidebar, with the host's health, version and Switch host",
+            popover["above"] and popover["left"] and not popover["inRail"]
+            and all(word in popover["text"] for word in ("Healthy", "/health", "Version", "Switch host"))
+            and "Ring0" not in popover["text"],
+            observed=popover)
+    ui.key("Escape")
+    w.wait("the host popover closes", lambda: not ui.find("dialog", "Host"))
 
     settled(w, 2)
     write(w, AGENT, ASK_AGAIN)
@@ -4643,7 +4701,7 @@ def scenario_recall(w: World) -> None:
     no_unscripted(w)
 
 
-CALM_CAPS = {"the top bar": 3, "the sidebar header": 3, "the bottom-left corner": 2}
+CALM_CAPS = {"the top bar": 4, "the sidebar header": 3, "the bottom-left corner": 3}
 
 CALM_COUNTS = """(() => {
   const shown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
@@ -4694,14 +4752,14 @@ def scenario_calm(w: World) -> None:
     calm_world(w)
     ui = w.ui
     counts = ui.evaluate(CALM_COUNTS)
-    w.check("the top bar has at most three things to click besides the agent's name",
+    w.check("the top bar has at most four things to click besides the agent's name, the Collaboration toggle among them",
             counts["the top bar"] is not None and len(counts["the top bar"]) <= CALM_CAPS["the top bar"],
             observed=counts["the top bar"], shot=True)
     w.check("the sidebar header has at most three icons",
             counts["the sidebar header"] is not None
             and len(counts["the sidebar header"]) <= CALM_CAPS["the sidebar header"],
             observed=counts["the sidebar header"])
-    w.check("the bottom-left corner has at most two things to click",
+    w.check("the bottom-left corner has at most three things to click, the host pill among them",
             counts["the bottom-left corner"] is not None
             and len(counts["the bottom-left corner"]) <= CALM_CAPS["the bottom-left corner"],
             observed=counts["the bottom-left corner"])
@@ -4768,7 +4826,9 @@ def scenario_moved(w: World) -> None:
             and opened.get("Groups and agents") == ["click"],
             observed={name: opened.get(name) for name in ("Artifacts", "Calendar", "Groups and agents")})
 
-    place(w, "This host")
+    ui.evaluate("document.querySelector('.statusbar__host').click()")
+    w.wait("the host popover opens", lambda: ui.find("dialog", "Host"))
+    ui.click("button", "Switch host…")
     w.wait("Host settings open", lambda: ui.find("region", "Settings") and selected_tab(w) == ["Host"])
     opened["This host"] = ["click"]
     dismiss(w)
@@ -4779,7 +4839,7 @@ def scenario_moved(w: World) -> None:
     by_key = w.wait("the shortcut opens the shortcuts", lambda: ui.find("region", "Settings")
                     and selected_tab(w) == ["Shortcuts"])
     dismiss(w)
-    w.check("This host opens Host settings, and the shortcuts open from the menu and from their own keys",
+    w.check("Switch host in the host pill's popover opens Host settings, and the shortcuts open from the menu and from their own keys",
             opened["This host"] == ["click"] and bool(by_key), observed={"host": opened["This host"]})
 
     place(w, "Add a quick action")
@@ -5156,13 +5216,13 @@ SCENARIOS: dict[str, Scenario] = {
     )),
 
     "calm": Scenario(scenario_calm, "On a fresh workspace with its default agents and one question waiting, at "
-                     "1280x800, the top bar, the sidebar header and the bottom-left corner stay within three, three "
-                     "and two things to click, the sidebar says once that a question waits and no hint line sits "
-                     "under the composer; a fourth control, a second waiting count or a permanent hint fails it.",
+                     "1280x800, the top bar, the sidebar header and the bottom-left corner stay within four, three "
+                     "and three things to click, the sidebar says once that a question waits and no hint line sits "
+                     "under the composer; a fifth control, a second waiting count or a permanent hint fails it.",
     (
-        "the top bar has at most three things to click besides the agent's name",
+        "the top bar has at most four things to click besides the agent's name, the Collaboration toggle among them",
         "the sidebar header has at most three icons",
-        "the bottom-left corner has at most two things to click",
+        "the bottom-left corner has at most three things to click, the host pill among them",
         "the sidebar says once, without a menu, that a question is waiting",
         "no permanent hint line sits under the composer",
         "every model call was one the scenario scripted",
@@ -5175,7 +5235,7 @@ SCENARIOS: dict[str, Scenario] = {
         "Memory, Notebook, Routines and Profile open from the agent's menu",
         "the model that was beside the tabs is named at the head of the agent's menu",
         "Artifacts, Calendar and the Groups sheet open from the sidebar's menu and from the command menu",
-        "This host opens Host settings, and the shortcuts open from the menu and from their own keys",
+        "Switch host in the host pill's popover opens Host settings, and the shortcuts open from the menu and from their own keys",
         "quick actions are added, run and removed from the sidebar's menu",
         "the sidebar's menu is named, takes focus to its first entry, moves by arrow key and gives focus back",
         "every model call was one the scenario scripted",
@@ -5388,6 +5448,10 @@ SCENARIOS: dict[str, Scenario] = {
         "the hand-off keeps to the six type roles, the control family and the radii in light and dark",
         "an agent opened mid-turn shows its status line without scrolling",
         "after the reply the hand-off folds to one line that says both answered",
+        "the Collaboration pane chains the hand-off to both colleagues and names who took part",
+        "the Collaboration pane holds no host information",
+        "the one-line hand-off marker opens the Collaboration pane and puts the focus in it",
+        "the host pill opens a popover above it, in the sidebar, with the host's health, version and Switch host",
         "a colleague's open message stays readable after the pinned task settles",
         "the folded line opens onto both answers",
         "opening a colleague's message shows their recorded words",
@@ -5640,6 +5704,7 @@ SCENARIOS: dict[str, Scenario] = {
     (
         "the gear opens Settings as a full-width page with a back control, and no dialog",
         "at 1280x820 and 900x700 the section list shows all fourteen sections without scrolling",
+        "the fourteen sections sit under five groups: Agents, Host, Appearance, Notifications and About",
         "a long section scrolls on its own, and the section list stays where it was",
         "with an unsaved change, Save stays on screen after scrolling to the end of a section",
         "Escape, the back control and Command-comma each return to where Settings was opened, with the focus where it was",

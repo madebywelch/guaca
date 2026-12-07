@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Prefs } from "../lib/prefs";
@@ -840,6 +840,62 @@ describe("moving between sections", () => {
     expect(chosen()).toEqual(["General"]);
     pane("Notifications");
     expect(chosen()).toEqual(["Notifications"]);
+  });
+
+  it("lists the fourteen sections under five groups, and opens each straight to its own key", () => {
+    open();
+    const nav = screen.getByRole("tablist", { name: "Settings sections" });
+    const groups = [...nav.querySelectorAll(".settings__group")].map((group) => [
+      group.querySelector(".settings__group-name")?.textContent,
+      [...group.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent),
+    ]);
+    expect(groups).toEqual([
+      ["Agents", ["General", "Provider", "Limits", "Permissions", "Skills"]],
+      ["Host", ["Host", "Machines", "Account"]],
+      ["Appearance", ["Appearance", "Shortcuts"]],
+      ["Notifications", ["Notifications", "Interfaces"]],
+      ["About", ["About", "Compost"]],
+    ]);
+    expect(screen.getAllByRole("tab")).toHaveLength(14);
+    cleanup();
+    for (const key of [
+      "general",
+      "workspace",
+      "provider",
+      "limits",
+      "permissions",
+      "machines",
+      "account",
+      "appearance",
+      "notifications",
+      "interfaces",
+      "shortcuts",
+      "skills",
+      "compost",
+      "about",
+    ] as const) {
+      open(stored(), DEFAULT_PREFS, key);
+      expect(
+        screen
+          .getAllByRole("tab")
+          .filter((tab) => tab.getAttribute("aria-selected") === "true")
+          .map((tab) => tab.id),
+      ).toEqual([`settings-tab-${key}`]);
+      cleanup();
+    }
+  });
+
+  it("groups the narrow window's section picker the same way", () => {
+    open();
+    const picker = screen.getByRole("combobox", { name: "Settings section" });
+    expect([...picker.querySelectorAll("optgroup")].map((group) => group.label)).toEqual([
+      "Agents",
+      "Host",
+      "Appearance",
+      "Notifications",
+      "About",
+    ]);
+    expect(picker.querySelectorAll("option")).toHaveLength(14);
   });
 
   it("is one Tab stop, moved through with the arrow keys", () => {

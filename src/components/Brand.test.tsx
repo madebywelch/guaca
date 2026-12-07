@@ -1,8 +1,9 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import { HOLD, SETTLED } from "../lib/brand";
-import { Brand } from "./Brand";
+import { Brand, TWIN_ORBIT, Wordmark } from "./Brand";
 
 vi.mock("../avatars/clock", async (original) => ({
   ...(await original<typeof import("../avatars/clock")>()),
@@ -117,5 +118,33 @@ describe("reduced motion", () => {
     expect(corner(container).hasAttribute("data-named")).toBe(false);
     fireEvent.pointerEnter(corner(container));
     expect(corner(container).hasAttribute("data-named")).toBe(true);
+  });
+});
+
+describe("the Twin Orbit wordmark", () => {
+  const drawn = (file: string) =>
+    readFileSync(join(process.cwd(), "design/wordmarks", file), "utf8");
+
+  it("draws the shipped geometry, ring for ring and letter for letter", () => {
+    const light = drawn("twin-orbit.svg");
+    const paths = [...light.matchAll(/ d="([^"]+)"/g)].map((m) => m[1]);
+    expect(TWIN_ORBIT.rings).toHaveLength(2);
+    expect(TWIN_ORBIT.letters).toHaveLength(5);
+    expect([...TWIN_ORBIT.rings, ...TWIN_ORBIT.letters]).toEqual(paths);
+    expect(TWIN_ORBIT.box).toBe(/viewBox="([^"]+)"/.exec(light)?.[1]);
+    const mark = [...drawn("twin-orbit.mark.svg").matchAll(/ d="([^"]+)"/g)].map((m) => m[1]);
+    expect(TWIN_ORBIT.rings).toEqual(mark);
+  });
+
+  it("inks the rings and the word from the theme, never from the file's hexes", () => {
+    const { container } = render(<Wordmark />);
+    const svg = container.querySelector("svg");
+    expect(svg?.getAttribute("aria-label")).toBe("guaca");
+    expect(svg?.innerHTML).not.toMatch(/#[0-9a-f]{3,8}/i);
+    expect(container.querySelector(".wordmark__ink")?.getAttribute("d")).toBe(TWIN_ORBIT.rings[0]);
+    expect(container.querySelector(".wordmark__orbit")?.getAttribute("d")).toBe(
+      TWIN_ORBIT.rings[1],
+    );
+    expect(container.querySelectorAll(".wordmark__word path")).toHaveLength(5);
   });
 });

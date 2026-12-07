@@ -143,6 +143,7 @@ describe("StatusBar", () => {
         .map((one) => one.getAttribute("aria-label")),
     ).toEqual(["For you", "More"]);
     expect(screen.getAllByRole("button").map((one) => one.getAttribute("aria-label"))).toEqual([
+      null,
       "For you",
       "More",
     ]);
@@ -158,7 +159,6 @@ describe("StatusBar", () => {
       "Calendar",
       "Agents",
       "Add a quick action",
-      "This Mac",
       `Keyboard shortcuts${formatCombo({ key: "/", mod: true })}`,
     ]);
     expect(
@@ -263,20 +263,45 @@ describe("StatusBar", () => {
     expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
   });
 
-  it("names which host it is in the menu, and flags an app older than it in the foot", () => {
+  it("always shows the host pill in the foot, and its popover says how the host is", () => {
     seed([]);
-    const { rerender } = render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
-    expect(screen.queryByRole("button", { name: /^This Mac/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
-    const label = screen.getByRole("menuitem", { name: "This Mac" });
-    expect(label.textContent).not.toContain("0.1.0");
-    expect(label.title).toBe("This Mac runs Guaca 0.1.0, the same build as this app.");
-    fireEvent.click(label);
+    render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
+    const pill = screen.getByRole("button", { name: "This Mac · healthy" });
+    expect(pill.getAttribute("aria-expanded")).toBe("false");
+    expect(pill.querySelector(".host-dot")?.getAttribute("data-health")).toBe("healthy");
+    expect(screen.queryByRole("dialog", { name: "Host" })).toBeNull();
+    fireEvent.click(pill);
+    const pop = screen.getByRole("dialog", { name: "Host" });
+    expect(pill.getAttribute("aria-expanded")).toBe("true");
+    expect(within(pop).getByText("Healthy")).toBeTruthy();
+    expect(within(pop).getByText("Last heard").nextSibling?.textContent).toBe("Live now");
+    expect(within(pop).getByText("/health").nextSibling?.textContent).toBe("ok");
+    expect(within(pop).getByText("Version").nextSibling?.textContent).toBe("0.1.0");
+    expect(within(pop).getByText("Build").nextSibling?.textContent).toBe("aaaaaaa");
+    fireEvent.click(within(pop).getByRole("button", { name: "Switch host…" }));
     expect(onOpen).toHaveBeenCalledWith({ kind: "settings", section: "workspace" });
+    expect(screen.queryByRole("dialog", { name: "Host" })).toBeNull();
+  });
+
+  it("closes the host popover on Escape and on a click outside it", () => {
+    seed([]);
+    render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
+    const pill = screen.getByRole("button", { name: "This Mac · healthy" });
+    fireEvent.click(pill);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Host" })).toBeNull();
+    fireEvent.click(pill);
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("dialog", { name: "Host" })).toBeNull();
+  });
+
+  it("flags an app older than the host on the pill, in amber", () => {
+    seed([]);
     host.version = "0.2.0";
-    rerender(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
+    render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
     const behind = screen.getByRole("button", { name: "This Mac · app older" });
     expect(behind.hasAttribute("data-drift")).toBe(true);
+    expect(behind.getAttribute("data-health")).toBe("drift");
     expect(behind.title).toContain("Update this app");
   });
 
@@ -284,9 +309,9 @@ describe("StatusBar", () => {
     seed([]);
     host.build = "a".repeat(40);
     const { rerender } = render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
-    expect(screen.queryByRole("button", { name: /^This Mac/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
-    expect(screen.getByRole("menuitem", { name: /^This Mac/ }).textContent).toBe("This Mac");
+    expect(screen.getByRole("button", { name: /^This Mac/ }).textContent).toBe(
+      "This Mac · healthy",
+    );
     host.build = "c15bd9a".padEnd(40, "0");
     rerender(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
     const other = screen.getByRole("button", { name: /^This Mac/ });
@@ -295,6 +320,22 @@ describe("StatusBar", () => {
     expect(other.title).toBe(
       "This Mac runs Guaca 0.1.0, a different build from this app. Open Host settings to see which.",
     );
+  });
+
+  it("says the host is unreachable, with when it was last heard, once the link drops", () => {
+    seed([]);
+    const heard = new Date(2026, 11, 6, 9, 38).getTime();
+    useStore.setState({ link: "down", lastHeard: heard });
+    render(<StatusBar onOpen={onOpen} onMessage={onMessage} />);
+    const clock = new Date(heard).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const pill = screen.getByRole("button", { name: `This Mac · last heard ${clock}` });
+    expect(pill.getAttribute("data-health")).toBe("unreachable");
+    expect(pill.hasAttribute("data-stale")).toBe(true);
+    fireEvent.click(pill);
+    const pop = screen.getByRole("dialog", { name: "Host" });
+    expect(within(pop).getByText("Unreachable")).toBeTruthy();
+    expect(within(pop).getByText("/health").nextSibling?.textContent).toBe("no answer");
+    useStore.setState({ link: "up", lastHeard: null });
   });
 
   it("offers a quick action while there is nothing on it, and no sentence about pinning", () => {

@@ -1,3 +1,4 @@
+import { useCollab, useWide } from "../lib/collab";
 import { IS_MAC } from "../lib/keybinds";
 import { APP_SETTINGS } from "../lib/menu";
 import { desktop } from "../lib/transport";
@@ -64,5 +65,23 @@ export function TopBar({
       )}
       {actions && <WindowActions {...actions} />}
     </header>
+  );
+}
+
+export function CollabToggle() {
+  const wide = useWide();
+  const shown = useCollab((s) => (wide ? s.open : s.peek));
+  const setOpen = useCollab((s) => s.setOpen);
+  return (
+    <button
+      type="button"
+      className="topbar__button collab-toggle"
+      aria-label="Collaboration"
+      title={shown ? "Hide Collaboration" : "Show Collaboration"}
+      aria-pressed={shown}
+      onClick={() => setOpen(!shown, wide)}
+    >
+      <Icon name="panel" />
+    </button>
   );
 }

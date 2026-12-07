@@ -36,7 +36,7 @@ import {
 } from "../lib/prefs";
 import { type Provider as Preset, planLabel, providerFor } from "../lib/providers";
 import { SeasonContext } from "../lib/season";
-import { SECTION_LABELS, SECTIONS, type Section } from "../lib/sections";
+import { SECTION_GROUPS, SECTION_LABELS, type Section } from "../lib/sections";
 import { type SettingsDraft, useStore } from "../lib/store";
 import { moveAlongTabs } from "../lib/tablist";
 import {
@@ -873,10 +873,14 @@ export function SettingsPage({ request, onSection, notices }: Props) {
           value={section}
           onChange={(event) => setSection(event.target.value as Section)}
         >
-          {SECTIONS.map((key) => (
-            <option key={key} value={key}>
-              {SECTION_LABELS[key]}
-            </option>
+          {SECTION_GROUPS.map((group) => (
+            <optgroup key={group.name} label={group.name}>
+              {group.sections.map((key) => (
+                <option key={key} value={key}>
+                  {SECTION_LABELS[key]}
+                </option>
+              ))}
+            </optgroup>
           ))}
         </select>
       </label>
@@ -889,20 +893,25 @@ export function SettingsPage({ request, onSection, notices }: Props) {
           aria-label="Settings sections"
           onKeyDown={moveAlongTabs}
         >
-          {SECTIONS.map((key) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              id={`settings-tab-${key}`}
-              className="settings__tab"
-              aria-selected={section === key}
-              aria-controls="settings-pane"
-              tabIndex={section === key ? 0 : -1}
-              onClick={() => setSection(key)}
-            >
-              {SECTION_LABELS[key]}
-            </button>
+          {SECTION_GROUPS.map((group) => (
+            <div key={group.name} className="settings__group">
+              <span className="settings__group-name">{group.name}</span>
+              {group.sections.map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  id={`settings-tab-${key}`}
+                  className="settings__tab"
+                  aria-selected={section === key}
+                  aria-controls="settings-pane"
+                  tabIndex={section === key ? 0 : -1}
+                  onClick={() => setSection(key)}
+                >
+                  {SECTION_LABELS[key]}
+                </button>
+              ))}
+            </div>
           ))}
         </div>
 
