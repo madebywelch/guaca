@@ -232,7 +232,7 @@ describe("a first run while the host image downloads", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use this Mac" }));
     await screen.findByRole("heading", { name: "What would you like help with?" });
     expect(screen.getByRole("status").textContent).toContain("Setting up your host on this Mac");
-    await screen.findByText("Downloading your host…", {}, { timeout: 3000 });
+    await screen.findByText("Downloading your host…");
     fireEvent.click(screen.getByRole("button", { name: /Plan a project/ }));
     const brief = screen.getByRole("textbox", { name: "Your first brief" }) as HTMLTextAreaElement;
     fireEvent.change(brief, { target: { value: "Plan our launch next month." } });

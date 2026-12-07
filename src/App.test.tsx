@@ -917,9 +917,7 @@ describe("App", () => {
         },
       ]);
       if (retry === "manual") fireEvent.click(retryButton);
-      expect(
-        await screen.findByRole("log", { name: "Conversation with Chef" }, { timeout: 2_000 }),
-      ).toBeTruthy();
+      expect(await screen.findByRole("log", { name: "Conversation with Chef" })).toBeTruthy();
     },
   );
 
