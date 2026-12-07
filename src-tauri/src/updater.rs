@@ -28,6 +28,8 @@ pub const HOST_ENV: &[&str] = &[
     "GUACA_UPDATE_CHECKS",
     "GUAC_LOG",
     "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENROUTER_API_KEY",
     "TZ",
 ];
 const OWN_ENV: &[&str] = &["GUACA_PORT", "GUACA_VOLUME", "GUACA_CHANNEL"];

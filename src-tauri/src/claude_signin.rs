@@ -25,6 +25,7 @@ const REFUSED: [&str; 2] = [
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub signed_in: bool,
+    pub by_host: bool,
 }
 
 #[derive(Serialize)]
@@ -71,7 +72,14 @@ pub struct Signin {
 
 impl Signin {
     pub async fn status(program: &str) -> Status {
-        Status { signed_in: crate::pickup::from_claude(program).await.is_some() }
+        Self::status_with(program, crate::config::HostKeys::from_env()).await
+    }
+
+    pub async fn status_with(program: &str, keys: crate::config::HostKeys) -> Status {
+        Status {
+            signed_in: crate::pickup::claude_pays(program, keys).await,
+            by_host: crate::pickup::paid_by_host(keys),
+        }
     }
 
     pub async fn begin(&self, program: &str) -> Result<Started, &'static str> {
@@ -151,7 +159,7 @@ impl Signin {
         self.cancel(id).await;
         completing.0 = None;
         match outcome {
-            Outcome::SignedIn => Ok(Status { signed_in: true }),
+            Outcome::SignedIn => Ok(Status { signed_in: true, by_host: false }),
             Outcome::Cancelled => Err("Claude sign-in was cancelled."),
             Outcome::Expired => Err("Claude sign-in timed out."),
             Outcome::InvalidCode => Err("Claude couldn't read that code; copy the full code."),
@@ -314,6 +322,20 @@ mod tests {
     const PROMPTS_NOW: &str = "printf \"Opening browser to sign in…\\nIf the browser didn't open, visit:\\nhttps://claude.ai/oauth/authorize?z-test\\nPaste code here if prompted > \"";
 
     const SIGNED_IN: &str = "if [ \"$2\" = status ]; then printf '%s' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'; exit 0; fi";
+
+    #[tokio::test]
+    async fn a_host_key_reads_as_signed_in_and_says_where_it_came_from() {
+        let (_dir, path) = program(
+            "printf '%s' '{\"loggedIn\":true,\"authMethod\":\"api_key\",\"apiKeySource\":\"ANTHROPIC_API_KEY\"}'",
+        );
+        let keyed = crate::config::HostKeys { anthropic: true, ..Default::default() };
+        let status = Signin::status_with(&path, keyed).await;
+        assert!(status.signed_in && status.by_host);
+        let status = Signin::status_with(&path, crate::config::HostKeys::default()).await;
+        assert!(!status.signed_in && !status.by_host, "a key the program found is not a plan");
+        let page = serde_json::to_string(&Signin::status_with(&path, keyed).await).unwrap();
+        assert_eq!(page, r#"{"signedIn":true,"byHost":true}"#);
+    }
 
     #[tokio::test]
     async fn the_current_programs_address_on_its_own_line_is_read() {

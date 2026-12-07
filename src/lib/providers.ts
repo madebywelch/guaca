@@ -84,14 +84,37 @@ export function providerReady(provider: Provider, keySet: boolean): boolean {
   return provider.local === true || keySet;
 }
 
+export const HOST_CONFIGURED = "Configured by host environment";
+
+export function hostKeyFor(
+  baseUrl: string,
+  settings: Pick<Settings, "hostKeys"> | null | undefined,
+): boolean {
+  const id = providerFor(baseUrl)?.id;
+  return (id === "openrouter" || id === "openai") && Boolean(settings?.hostKeys?.[id]);
+}
+
 export function inferenceOf(
-  group: { inference: { provider: ProviderKind | null }; apiKeySet: boolean } | undefined,
-  settings: Pick<Settings, "provider" | "apiKeySet">,
+  group:
+    | { inference: { provider: ProviderKind | null; baseUrl?: string | null }; apiKeySet: boolean }
+    | undefined,
+  settings: Pick<Settings, "provider" | "apiKeySet"> &
+    Partial<Pick<Settings, "baseUrl" | "hostKeys">>,
 ): { provider: ProviderKind; keyed: boolean } {
   return {
     provider: group?.inference.provider ?? settings.provider,
-    keyed: (group?.apiKeySet ?? false) || settings.apiKeySet,
+    keyed:
+      (group?.apiKeySet ?? false) ||
+      settings.apiKeySet ||
+      hostKeyFor(group?.inference.baseUrl || settings.baseUrl || "", settings),
   };
+}
+
+export function paidFor(settings: Settings | null): boolean {
+  if (!settings) return false;
+  const { provider, keyed } = inferenceOf(undefined, settings);
+  const preset = providerFor(settings.baseUrl ?? "");
+  return provider !== "compatible" || keyed || preset === undefined || preset.local === true;
 }
 
 export function onOpenRouter(group: Group | undefined, settings: Settings | null): boolean {

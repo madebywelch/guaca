@@ -280,6 +280,21 @@ impl Serialize for WireMessages<'_> {
     }
 }
 
+pub(crate) fn authorize(
+    request: reqwest::RequestBuilder,
+    base_url: &str,
+    key: &str,
+) -> reqwest::RequestBuilder {
+    if key.is_empty() {
+        return request;
+    }
+    let request = request.bearer_auth(key);
+    match crate::config::HostKey::for_endpoint(base_url) {
+        Some(crate::config::HostKey::Anthropic) => request.header("x-api-key", key),
+        _ => request,
+    }
+}
+
 pub fn is_openrouter(base_url: &str) -> bool {
     reqwest::Url::parse(base_url)
         .is_ok_and(|url| url.origin().ascii_serialization() == "https://openrouter.ai")
@@ -709,9 +724,9 @@ impl LlmClient {
 
         let body = wire(cfg, request);
 
-        let key = cfg.api_key.expose().trim();
-        let post = self.http.post(&url);
-        let post = if key.is_empty() { post } else { post.bearer_auth(key) };
+        let key = cfg.key();
+        let key = key.expose();
+        let post = authorize(self.http.post(&url), &cfg.base_url, key);
         let response = post
             .header("HTTP-Referer", &cfg.referer)
             .header("X-Title", &cfg.title)
@@ -784,9 +799,9 @@ impl LlmClient {
         let url = cfg.chat_completions_url();
         let timeout = Duration::from_secs(cfg.request_timeout_secs.clamp(5, 900));
         let body = web_plugin_request(model, query, count);
-        let key = cfg.api_key.expose().trim();
-        let post = self.http.post(&url);
-        let post = if key.is_empty() { post } else { post.bearer_auth(key) };
+        let key = cfg.key();
+        let key = key.expose();
+        let post = authorize(self.http.post(&url), &cfg.base_url, key);
         let response = post
             .header("HTTP-Referer", &cfg.referer)
             .header("X-Title", &cfg.title)
@@ -1574,6 +1589,26 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (format!("http://{addr}/v1"), seen)
+    }
+
+    fn sent_with(base_url: &str, key: &str) -> reqwest::header::HeaderMap {
+        let request = reqwest::Client::new().post(format!("{base_url}/chat/completions"));
+        authorize(request, base_url, key).build().unwrap().headers().clone()
+    }
+
+    #[test]
+    fn a_key_rides_in_the_header_each_endpoint_reads() {
+        let openrouter = sent_with("https://openrouter.ai/api/v1", "sk-or-r0-placeholder");
+        assert_eq!(openrouter["authorization"], "Bearer sk-or-r0-placeholder");
+        assert!(!openrouter.contains_key("x-api-key"));
+        let openai = sent_with("https://api.openai.com/v1", "sk-proj-r0-placeholder");
+        assert_eq!(openai["authorization"], "Bearer sk-proj-r0-placeholder");
+        assert!(!openai.contains_key("x-api-key"));
+        let anthropic = sent_with("https://api.anthropic.com/v1", "sk-ant-r0-placeholder");
+        assert_eq!(anthropic["x-api-key"], "sk-ant-r0-placeholder");
+        assert_eq!(anthropic["authorization"], "Bearer sk-ant-r0-placeholder");
+        let unkeyed = sent_with("http://localhost:1234/v1", "");
+        assert!(!unkeyed.contains_key("authorization") && !unkeyed.contains_key("x-api-key"));
     }
 
     #[tokio::test]

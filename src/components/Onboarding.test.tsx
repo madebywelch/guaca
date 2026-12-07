@@ -15,7 +15,8 @@ import type { AgentCard, AgentDraft, Settings } from "../lib/types";
 import { aGroup } from "../test-fixtures";
 import { Onboarding } from "./Onboarding";
 
-const { hire, send, rename, test, update } = vi.hoisted(() => ({
+const { hire, send, rename, test, update, claudeStatus } = vi.hoisted(() => ({
+  claudeStatus: vi.fn(),
   hire: vi.fn(),
   send: vi.fn(),
   rename: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock("../lib/ipc", () => ({
     updateGroup: rename,
     testConnection: test,
     updateSettings: update,
+    claudeSigninStatus: claudeStatus,
   },
 }));
 const early = vi.hoisted(() => ({ fields: null as HeldProvider | null }));
@@ -143,7 +145,8 @@ beforeEach(() => {
   rename.mockImplementation(async (_id, draft) => aGroup({ name: draft.name }));
   refresh.mockResolvedValue();
   select.mockResolvedValue();
-  useStore.setState({ agents: [], refreshAgents: refresh, select });
+  useStore.setState({ agents: [], refreshAgents: refresh, select, settings: null });
+  claudeStatus.mockResolvedValue({ signedIn: false });
   holdStart(null);
   early.fields = null;
   test.mockResolvedValue(undefined);
@@ -851,5 +854,112 @@ describe("a first task chosen while the host is still coming", () => {
     expect(document.activeElement).toBe(again);
     expect(again.selectionStart).toBe(4);
     expect(readFirstTask().brief).toBe("Plan a small offsite");
+  });
+});
+
+describe("a provider that is already ready", () => {
+  const unpaid = {
+    provider: "compatible",
+    baseUrl: "https://openrouter.ai/api/v1",
+    apiKeySet: false,
+    apiKeyFromHost: false,
+    hostKeys: { anthropic: false, openai: false, openrouter: false },
+  } as Settings;
+
+  function pick() {
+    fireEvent.click(screen.getByRole("button", { name: /Plan a project/ }));
+  }
+
+  function toStart() {
+    pick();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  }
+
+  function steps() {
+    return screen
+      .getAllByRole("listitem")
+      .filter((item) => item.closest(".onboarding-steps"))
+      .map((item) => item.textContent);
+  }
+
+  it("still asks for a provider when nothing pays for turns", async () => {
+    useStore.setState({ settings: unpaid });
+    mount();
+    await waitFor(() => expect(claudeStatus).toHaveBeenCalled());
+    expect(steps()).toEqual(["1Your task", "2Connect AI", "3Start"]);
+    toStart();
+    expect(screen.getByRole("button", { name: "Connect test provider" })).toBeTruthy();
+  });
+
+  it.each([
+    [
+      "an OpenRouter key the host was started with",
+      {
+        ...unpaid,
+        apiKeyFromHost: true,
+        hostKeys: { anthropic: false, openai: false, openrouter: true },
+      },
+      "OpenRouter, with your host's key",
+    ],
+    [
+      "an Anthropic key the host was started with",
+      {
+        ...unpaid,
+        provider: "claude",
+        hostKeys: { anthropic: true, openai: false, openrouter: false },
+      },
+      "Claude, with your host's Anthropic key",
+    ],
+    ["a saved key", { ...unpaid, apiKeySet: true }, "your saved OpenRouter key"],
+  ] as const)("goes from the task straight to Start with %s", async (_, settings, said) => {
+    useStore.setState({ settings: settings as Settings });
+    mount();
+    expect(steps()).toEqual(["1Your task", "2Start"]);
+    pick();
+    expect(screen.getByText(`Your agents use ${said}. Next: review and start.`)).toBeTruthy();
+    toStart();
+    expect(screen.queryByRole("button", { name: "Connect test provider" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Ready when you are." })).toBeTruthy();
+    expect(screen.getByText(new RegExp(`using ${said}`))).toBeTruthy();
+    expect(claudeStatus).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Change provider" }));
+    expect(screen.getByRole("button", { name: "Connect test provider" })).toBeTruthy();
+  });
+
+  it("goes back to the task, not the provider, from a skipped step", () => {
+    useStore.setState({ settings: { ...unpaid, apiKeySet: true } });
+    mount();
+    toStart();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByRole("heading", { name: "What would you like help with?" })).toBeTruthy();
+  });
+
+  it("uses a Claude plan signed in on the host, switching to it only when the task starts", async () => {
+    claudeStatus.mockResolvedValue({ signedIn: true });
+    update.mockResolvedValue({ ...unpaid, provider: "claude" });
+    useStore.setState({ settings: unpaid });
+    mount();
+    pick();
+    await screen.findByText(/Your agents use your Claude plan, signed in on your host/);
+    toStart();
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Start task" }));
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    expect(update).toHaveBeenCalledWith({ provider: "claude" });
+    expect(update.mock.invocationCallOrder[0]).toBeLessThan(hire.mock.invocationCallOrder[0]!);
+  });
+
+  it("stops before hiring anyone when the plan cannot be chosen", async () => {
+    claudeStatus.mockResolvedValue({ signedIn: true });
+    update.mockRejectedValue(new Error("The host refused the change"));
+    useStore.setState({ settings: unpaid });
+    mount();
+    pick();
+    await screen.findByText(/Your agents use your Claude plan/);
+    toStart();
+    fireEvent.click(screen.getByRole("button", { name: "Start task" }));
+    await screen.findByRole("alert");
+    expect(hire).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 });

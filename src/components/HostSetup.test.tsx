@@ -1003,6 +1003,47 @@ describe("desktop host setup", () => {
       "remote",
     );
   });
+  it("splits a pasted pair link into the address and the access key, and connects with both", async () => {
+    render(<HostChoice />);
+    fireEvent.click(screen.getByRole("button", { name: "Remote host" }));
+    fireEvent.change(screen.getByLabelText("Host address"), {
+      target: { value: "  https://abc.ring0.run/#token=dead%2Bbeef  " },
+    });
+    expect((screen.getByLabelText("Host address") as HTMLInputElement).value).toBe(
+      "https://abc.ring0.run",
+    );
+    expect((screen.getByLabelText("Access key") as HTMLInputElement).value).toBe("dead+beef");
+    expect(screen.getByRole("status").textContent).toBe("Filled host and access key from link.");
+    fireEvent.click(screen.getByRole("button", { name: "Connect to host" }));
+    await waitFor(() => expect(restart).toHaveBeenCalled());
+    expect(persist).toHaveBeenCalledWith(
+      { origin: "https://abc.ring0.run", token: "dead+beef" },
+      "remote",
+    );
+  });
+  it("keeps a typed address and key exactly as typed when no link is pasted", () => {
+    render(<HostChoice />);
+    fireEvent.click(screen.getByRole("button", { name: "Remote host" }));
+    fireEvent.change(screen.getByLabelText("Access key"), { target: { value: "typed-key" } });
+    fireEvent.change(screen.getByLabelText("Host address"), {
+      target: { value: "https://vps.example/" },
+    });
+    expect((screen.getByLabelText("Host address") as HTMLInputElement).value).toBe(
+      "https://vps.example/",
+    );
+    expect((screen.getByLabelText("Access key") as HTMLInputElement).value).toBe("typed-key");
+    expect(screen.queryByText("Filled host and access key from link.")).toBeNull();
+  });
+  it("drops the link notice once the key is edited by hand", () => {
+    render(<HostChoice />);
+    fireEvent.click(screen.getByRole("button", { name: "Remote host" }));
+    fireEvent.change(screen.getByLabelText("Host address"), {
+      target: { value: "https://abc.ring0.run/?token=abc123" },
+    });
+    expect(screen.getByText("Filled host and access key from link.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Access key"), { target: { value: "other" } });
+    expect(screen.queryByText("Filled host and access key from link.")).toBeNull();
+  });
   it("does not commit a remote host when reload preflight is canceled", async () => {
     preflight.mockImplementationOnce(() => {
       throw new Error("Wait for the current work.");

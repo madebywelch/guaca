@@ -5473,6 +5473,29 @@ input[type="file"]:disabled {
   border-color: var(--text);
 }
 
+.host-badge,
+.onboarding-choice span.host-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--type-meta);
+  line-height: var(--lead-tight);
+  color: var(--ok);
+}
+
+.host-badge::before {
+  content: "";
+  flex: none;
+  width: var(--space-3);
+  height: var(--space-3);
+  border-radius: var(--radius-pill);
+  background: currentColor;
+}
+
+.field__label .host-badge {
+  margin-left: var(--space-4);
+}
+
 .onboarding-pickups {
   list-style: none;
   margin: 0 0 var(--space-7);

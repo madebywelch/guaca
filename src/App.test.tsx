@@ -1282,6 +1282,30 @@ describe("App", () => {
     expect(screen.queryByText(/Add an API key/i) !== null).toBe(banner);
   });
 
+  it.each([
+    { hostKeys: { anthropic: false, openai: false, openrouter: true }, banner: false },
+    { hostKeys: { anthropic: true, openai: true, openrouter: false }, banner: true },
+  ])(
+    "asks for no key the host was started with for its endpoint: %j",
+    async ({ hostKeys, banner }) => {
+      getSettings.mockResolvedValue({
+        ...(await getSettings()),
+        provider: "compatible",
+        baseUrl: "https://openrouter.ai/api/v1",
+        apiKeySet: false,
+        apiKeyFromHost: hostKeys.openrouter,
+        hostKeys,
+      });
+      listGroups.mockResolvedValue([aGroup({ apiKeySet: false })]);
+      listAgents.mockResolvedValue([agent("Manager")]);
+      render(<App />);
+      await waitFor(() => expect(useStore.getState().settings).not.toBeNull());
+      await waitFor(() => expect(useStore.getState().selected).toBe("id-Manager"));
+      await act(async () => {});
+      expect(screen.queryByText(/Add an API key/i) !== null).toBe(banner);
+    },
+  );
+
   it("names the Provider section on the no-key banner once Settings is open", async () => {
     getSettings.mockResolvedValue({
       ...(await getSettings()),

@@ -1,5 +1,6 @@
+import { hostKeyFor, paidFor, providerFor } from "./providers";
 import { workspaceOrigin } from "./transport";
-import type { Provider, ReasoningEffort } from "./types";
+import type { Provider, ReasoningEffort, Settings } from "./types";
 
 const ASK_ONLY_IF_STUCK = "Ask me a question only if you cannot go on without one.";
 const BOTTOM_LINE =
@@ -214,4 +215,21 @@ export function saveCrewOffer(value: CrewOffer | null): void {
   const key = `guaca.crewOffer.${workspaceOrigin()}`;
   if (value) localStorage.setItem(key, JSON.stringify(value));
   else localStorage.removeItem(key);
+}
+
+export function paidWith(settings: Settings | null, claudePlan = false): string | null {
+  if (!settings) return null;
+  if (!paidFor(settings)) return claudePlan ? "your Claude plan, signed in on your host" : null;
+  if (settings.provider === "chatgpt") return "your ChatGPT plan";
+  if (settings.provider === "claude")
+    return settings.hostKeys?.anthropic
+      ? "Claude, with your host's Anthropic key"
+      : "your Claude plan";
+  const baseUrl = settings.baseUrl ?? "";
+  const preset = providerFor(baseUrl);
+  if (!preset)
+    return settings.apiKeySet ? "your own endpoint and its saved key" : "your own endpoint";
+  if (settings.apiKeySet) return `your saved ${preset.name} key`;
+  if (hostKeyFor(baseUrl, settings)) return `${preset.name}, with your host's key`;
+  return preset.name;
 }

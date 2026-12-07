@@ -601,6 +601,15 @@ forwards from the environment it is started in:
 - `ANTHROPIC_API_KEY`: read by the `claude` program, separately from the model
   key in Settings. Set, it bills the API instead of the plan `claude` is
   signed in to.
+- `OPENAI_API_KEY`, `OPENROUTER_API_KEY`: the key for that endpoint when
+  Settings stores none for it. A key saved in Settings wins; a blank or
+  whitespace-only value counts as unset. Settings shows the key as configured
+  by the host environment and never shows its value.
+
+A host whose settings were never changed starts paying with one of these at
+once: OpenRouter if its key is set, which is already the default endpoint, else
+the `claude` program with `ANTHROPIC_API_KEY`, else OpenAI. The first run then
+skips the provider step.
 
 `host.docker.internal` reaches the machine the container runs on. Docker
 Desktop supplies that name, and the compose file maps it to `host-gateway` so

@@ -1035,3 +1035,51 @@ describe("someone who already pays for a plan", () => {
     ).toBeTruthy();
   });
 });
+
+describe("a host started with a key", () => {
+  it("tests and saves the endpoint with no key typed, and never shows or sends one", async () => {
+    useStore.setState({
+      settings: stored({
+        apiKeyFromHost: true,
+        hostKeys: { anthropic: false, openai: false, openrouter: true },
+      }),
+    });
+    const { onConnected } = await draw();
+    expect(screen.getAllByText("Configured by host environment").length).toBeGreaterThan(0);
+    const field = screen.getByLabelText(/^API key/) as HTMLInputElement;
+    expect(field.value).toBe("");
+    expect(field.placeholder).toBe("Your host's key will be used");
+    expect(screen.queryByText(/Get a key/)).toBeNull();
+    submit();
+    await waitFor(() => expect(onConnected).toHaveBeenCalled());
+    expect(mocks.testConnection).toHaveBeenCalledWith(expect.objectContaining({ apiKey: "" }));
+  });
+
+  it("still asks for a key on an endpoint the host has none for", async () => {
+    useStore.setState({
+      settings: stored({ hostKeys: { anthropic: false, openai: true, openrouter: false } }),
+    });
+    await draw();
+    expect(
+      (screen.getByRole("button", { name: "Test and continue" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.change(screen.getByLabelText("API provider"), { target: { value: "openai" } });
+    expect(
+      (screen.getByRole("button", { name: "Test and continue" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it("offers Claude through the host's Anthropic key without a sign-in", async () => {
+    useStore.setState({
+      settings: stored({ hostKeys: { anthropic: true, openai: false, openrouter: false } }),
+    });
+    mocks.claudeSigninStatus.mockResolvedValue({ signedIn: true, byHost: true });
+    const { onConnected } = await draw();
+    fireEvent.click(screen.getByRole("button", { name: /^Claude subscription/ }));
+    await screen.findByText(/Configured by host environment: the claude program uses/);
+    expect(screen.queryByRole("button", { name: "Sign in with Claude" })).toBeNull();
+    submit();
+    await waitFor(() => expect(onConnected).toHaveBeenCalled());
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ provider: "claude" });
+  });
+});
