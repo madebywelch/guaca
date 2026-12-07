@@ -932,3 +932,63 @@ async fn saved_metadata_without_bytes_cannot_send_a_phantom_attachment() {
         "{results}"
     );
 }
+
+fn document_writes(h: &Harness, agent: &str) -> Vec<Option<String>> {
+    h.runtime
+        .store()
+        .channel_messages(h.id(agent), 200)
+        .unwrap()
+        .iter()
+        .flat_map(|envelope: &Envelope| {
+            envelope.parts.iter().filter_map(|part| match part {
+                Part::ToolCall { name, replaced, .. } if name == "write_document" => {
+                    Some(replaced.clone())
+                }
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rewritten_document_keeps_what_it_replaced_and_an_oversized_one_keeps_nothing() {
+    let oversized = "line\n".repeat(4_000);
+    let stub = serve(move |body| {
+        if has_tool_result(body) {
+            Script::Say("Done.".into())
+        } else if anyone_said(body, "Bloat") {
+            Script::Write {
+                tool: "write_document".into(),
+                name: "plan.md".into(),
+                content: oversized.clone(),
+            }
+        } else if anyone_said(body, "Revise") {
+            Script::Write {
+                tool: "write_document".into(),
+                name: "plan.md".into(),
+                content: "# Plan\n\nShip on Friday.".into(),
+            }
+        } else {
+            Script::Write {
+                tool: "write_document".into(),
+                name: "plan.md".into(),
+                content: "# Plan\n\nShip on Monday.".into(),
+            }
+        }
+    })
+    .await;
+
+    let h = harness(&stub, &["Manager"], GuardLimits::default());
+    for ask in ["Write the plan.", "Revise the plan.", "Bloat the plan."] {
+        let run = h.runtime.send_from_human(h.id("Manager"), ask).unwrap();
+        h.settle(run).await;
+    }
+
+    assert_eq!(
+        document_writes(&h, "Manager"),
+        vec![Some(String::new()), Some("# Plan\n\nShip on Monday.".to_string()), None],
+        "a new document replaces nothing, a rewrite keeps the version before it, and one past \
+         the limit keeps no copy:\n{}",
+        h.transcript()
+    );
+}

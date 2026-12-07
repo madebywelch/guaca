@@ -542,6 +542,26 @@ describe("a mention in the box", () => {
     expect(offered()).toEqual(["Critic"]);
   });
 
+  it("leaves out the agent the box already writes to, so @ offers colleagues to bring in", async () => {
+    const manager = anAgent("Manager");
+    roster = [manager, anAgent("Critic"), anAgent("Head Chef")];
+    render(
+      <Composer
+        placeholder="Message Manager"
+        group={CREW}
+        recipient={{ id: manager.id, name: manager.name }}
+        onSend={vi.fn(async () => {})}
+      />,
+    );
+    await waitFor(() => expect(dropped).not.toBeNull());
+    await type("ask @");
+
+    expect(offered()).toEqual(["Critic", "Head Chef"]);
+    await type("ask @Manager and @Critic");
+    const chips = [...(painted()?.querySelectorAll(".mention") ?? [])];
+    expect(chips.map((chip) => chip.getAttribute("data-mention"))).toEqual(["Manager", "Critic"]);
+  });
+
   it("offers nobody when the channel belongs to nobody", async () => {
     roster = [anAgent("Critic")];
     await draw(null);

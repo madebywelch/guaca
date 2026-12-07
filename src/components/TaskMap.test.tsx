@@ -35,6 +35,7 @@ function task(subject: string, deadline: number, count = 1): TaskMap {
     brief,
     runId: brief.runId,
     inFlight: true,
+    work: [],
     branches: Array.from({ length: count }, (_, index) => ({
       agentId: `branch-${index}`,
       asked: brief,

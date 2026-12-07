@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
+import type { DiffLine } from "./diff";
 import { type PeerState, peerState, type Seen, statusWord } from "./handoff";
 import type { TaskBranch, TaskMap } from "./taskMap";
 import { elapsed } from "./time";
+import { stepDiff, trailStep } from "./trail";
 import { type AgentId, type Envelope, plainText } from "./types";
 
 export const COLLAB_WIDE = "(min-width: 64rem)";
@@ -74,8 +76,17 @@ export interface HandoffStep {
 
 const SUMMARY_LENGTH = 90;
 
+function unmark(text: string): string {
+  return text
+    .replace(/```[^\n]*/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^[ \t]{0,3}(?:#{1,6}|>|[-*+]|\d+[.)])[ \t]+/gm, "")
+    .replace(/(\*\*|~~|\*|`)(\S(?:.*?\S)?)\1/g, "$2")
+    .replace(/(^|[^\w])__?(\S(?:.*?\S)?)__?(?!\w)/g, "$1$2");
+}
+
 export function gist(text: string, limit = SUMMARY_LENGTH): string {
-  const line = text.replace(/\s+/g, " ").trim();
+  const line = unmark(text).replace(/\s+/g, " ").trim();
   if (line.length <= limit) return line;
   const cut = line.slice(0, limit);
   const space = cut.lastIndexOf(" ");
@@ -181,6 +192,68 @@ export function markerLine(map: TaskMap, nameOf: (id: AgentId) => string, now: n
     names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ");
   const { span } = collabStatus(map, now);
   return `${lead} → ${shown} · ${elapsed(span, 0)}`;
+}
+
+const STRIP_GIST = 72;
+
+export function handoffGist(map: TaskMap): string {
+  const replies = map.branches.flatMap((branch) => (branch.reply ? [branch.reply] : []));
+  const last = replies.sort((a, b) => b.createdAt - a.createdAt)[0];
+  if (last) return gist(plainText(last), STRIP_GIST);
+  const failed = map.branches.find((branch) => branch.failed)?.failed;
+  return failed ? gist(plainText(failed), STRIP_GIST) : "";
+}
+
+export function stripLabel(map: TaskMap, nameOf: (id: AgentId) => string, now: number): string {
+  const count = map.branches.length;
+  const answered = map.branches.filter((branch) => branch.reply).length;
+  const { word } = collabStatus(map, now);
+  const said = handoffGist(map);
+  return `Hand-off ${word.toLowerCase()}, ${answered} of ${count} answered: ${markerLine(map, nameOf, now)}${said ? `. ${said}` : ""}`;
+}
+
+export interface Change {
+  key: string;
+  agentId: AgentId;
+  title: string;
+  lines: DiffLine[];
+  at: number;
+}
+
+export const SHOWN_CHANGES = 6;
+
+export function recordedChanges(messages: readonly Envelope[]): Change[] {
+  const seen = new Set<string>();
+  return messages.flatMap((message) => {
+    const { from, to } = message;
+    if (from.kind !== "agent" || to.kind !== "system" || seen.has(message.id)) return [];
+    seen.add(message.id);
+    return message.parts.flatMap((part, index) => {
+      if (part.type !== "toolCall") return [];
+      const step = trailStep(part, `${message.id}-${index}`);
+      const lines = stepDiff(step);
+      return lines
+        ? [{ key: step.key, agentId: from.id, title: step.title, lines, at: message.createdAt }]
+        : [];
+    });
+  });
+}
+
+function sameChange(change: Change): string {
+  return [change.agentId, change.title, ...change.lines.map((line) => line.kind + line.text)].join(
+    "\n",
+  );
+}
+
+export function latestChanges(
+  recorded: readonly Change[],
+  live: readonly Change[],
+  limit = SHOWN_CHANGES,
+): Change[] {
+  const kept = new Set(recorded.map(sameChange));
+  return [...recorded, ...live.filter((change) => !kept.has(sameChange(change)))]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, limit);
 }
 
 export interface Preview {

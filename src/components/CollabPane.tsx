@@ -1,6 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentAvatar } from "../avatars/AgentAvatar";
-import { collabStatus, handoffSteps, participants, useCollab } from "../lib/collab";
+import {
+  type Change,
+  collabStatus,
+  handoffSteps,
+  latestChanges,
+  participants,
+  recordedChanges,
+  useCollab,
+} from "../lib/collab";
 import type { DiffLine } from "../lib/diff";
 import type { Seen } from "../lib/handoff";
 import { useShown } from "../lib/held";
@@ -14,13 +22,6 @@ import { DiffBlock } from "./Trail";
 
 const SHOWN_ARTIFACTS = 4;
 
-interface Change {
-  key: string;
-  agentId: AgentId;
-  title: string;
-  lines: DiffLine[];
-}
-
 function counts(lines: DiffLine[]) {
   return {
     added: lines.filter((line) => line.kind === "added").length,
@@ -33,6 +34,7 @@ export function CollabPane({ channel, wide }: { channel: AgentId; wide: boolean 
   const activeRun = useStore((s) => s.activeRun);
   const streams = useStore((s) => s.streams);
   const trail = useStore((s) => s.trail);
+  const history = useStore((s) => s.messages[channel]);
   const changed = useStore((s) => s.artifactsVersion);
   const showArtifacts = useStore((s) => s.showArtifacts);
   const { activity } = useShown();
@@ -63,16 +65,33 @@ export function CollabPane({ channel, wide }: { channel: AgentId; wide: boolean 
   const ids = people.map((one) => one.id);
   const key = ids.join(" ");
 
-  const changes: Change[] = ids.flatMap((id) =>
+  const recorded = useMemo(
+    () =>
+      recordedChanges([
+        ...(history ?? []).filter((one) => one.from.kind === "agent" && one.from.id === channel),
+        ...(published ?? []).flatMap((one) => one.work),
+      ]),
+    [history, published, channel],
+  );
+  const working: Change[] = ids.flatMap((id) =>
     (trail[id] ?? []).flatMap((call, index) => {
       if (!call.done) return [];
       const step = trailStep(call.done, call.callId);
       const lines = stepDiff(step);
       return lines
-        ? [{ key: `${id}-${call.callId}-${index}`, agentId: id, title: step.title, lines }]
+        ? [
+            {
+              key: `${id}-${call.callId}-${index}`,
+              agentId: id,
+              title: step.title,
+              lines,
+              at: call.startedAt,
+            },
+          ]
         : [];
     }),
   );
+  const changes = latestChanges(recorded, working);
 
   const group = lead?.groupId ?? null;
   useEffect(() => {

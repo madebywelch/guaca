@@ -198,8 +198,12 @@ export function Composer({
     [live, group],
   );
   const names = useMemo(() => crew.map((a) => a.name), [crew]);
+  const colleagues = useMemo(
+    () => crew.filter((a) => a.id !== recipient?.id).map((a) => a.name),
+    [crew, recipient?.id],
+  );
   const query = dismissed ? null : mentionAt(text, caret);
-  const matches = query ? matchMentions(names, query.term) : [];
+  const matches = query ? matchMentions(colleagues, query.term) : [];
   const showing = query !== null && matches.length > 0;
   const selected = matches.length > 0 ? Math.min(highlighted, matches.length - 1) : 0;
 

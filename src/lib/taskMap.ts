@@ -14,6 +14,7 @@ export interface TaskMap {
   brief: Envelope;
   inFlight: boolean;
   branches: TaskBranch[];
+  work: Envelope[];
 }
 
 const due = (question: Approval) => question.lapsesAt ?? Infinity;
@@ -38,8 +39,10 @@ export function taskMaps(
         return [];
       const branches = new Map<AgentId, TaskBranch>();
       const asks = new Map<AgentId, Set<string>>();
+      const work: Envelope[] = [];
       for (const message of run) {
         const { from, to } = message;
+        if (from.kind === "agent" && to.kind === "system") work.push(message);
         if (from.kind === "system" && to.kind === "agent") {
           const branch = branches.get(to.id);
           if (
@@ -111,6 +114,7 @@ export function taskMaps(
             if (x || y) return x ? -1 : 1;
             return Number(a.reply !== null) - Number(b.reply !== null);
           }),
+          work,
         },
       ];
     })

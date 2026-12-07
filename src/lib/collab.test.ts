@@ -2,10 +2,15 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   collabStatus,
   gist,
+  handoffGist,
   handoffSteps,
+  latestChanges,
   markerLine,
   participants,
   previewOf,
+  recordedChanges,
+  SHOWN_CHANGES,
+  stripLabel,
   useCollab,
 } from "./collab";
 import type { Seen } from "./handoff";
@@ -114,6 +119,82 @@ describe("the Collaboration pane's hand-off chain", () => {
   it("cuts a long summary at a word, with an ellipsis", () => {
     expect(gist("one two three four", 9)).toBe("one two…");
     expect(gist("  short   line ")).toBe("short line");
+  });
+
+  it("reads a reply written in markdown as one plain line", () => {
+    expect(
+      gist(
+        "## Cold start\n\n- **Phone** first paint `1.1s` -> 3.8s\n- See [the trace](https://x.test/t) for update_memory and write_document",
+        200,
+      ),
+    ).toBe(
+      "Cold start Phone first paint 1.1s -> 3.8s See the trace for update_memory and write_document",
+    );
+    expect(gist("```ts\nconst a = 1;\n```\n> _quoted_ and 2 * 3 * 4")).toBe(
+      "const a = 1; quoted and 2 * 3 * 4",
+    );
+  });
+
+  it("sums a hand-off up from its newest reply, or from what failed", () => {
+    const [map] = taskMaps("dara", [brief, asked, answered], [], new Set());
+    if (!map) throw new Error("no map");
+    expect(handoffGist(map)).toBe(
+      "Warm-up blocked the health route; it answers in 12 ms once warm-up…",
+    );
+    expect(stripLabel(map, nameOf, 50_000)).toBe(
+      `Hand-off done, 1 of 1 answered: Dara → Pip · 43s. ${handoffGist(map)}`,
+    );
+    const [silent] = taskMaps("dara", [brief, asked], [], new Set());
+    if (!silent) throw new Error("no map");
+    expect(handoffGist(silent)).toBe("");
+    expect(stripLabel(silent, nameOf, 50_000)).toBe(
+      "Hand-off ended, 0 of 1 answered: Dara → Pip · 0s",
+    );
+  });
+});
+
+describe("the changes a conversation keeps", () => {
+  const record = (createdAt: number, part: Envelope["parts"][number]): Envelope => ({
+    ...message(createdAt, pip, { kind: "system" }, ""),
+    id: `activity:${createdAt}`,
+    parts: [part],
+  });
+  const rewrite = record(10, {
+    type: "toolCall",
+    name: "write_document",
+    arguments: { name: "plan.md", content: "a\nc" },
+    outcome: { status: "ok", summary: "wrote plan.md" },
+    replaced: "a\nb",
+  });
+
+  it("reads only recorded tool calls that changed something, once per record", () => {
+    const read = record(5, {
+      type: "toolCall",
+      name: "read_file",
+      arguments: { name: "plan.md" },
+      outcome: { status: "ok", summary: "read" },
+    });
+    const said = { ...rewrite, id: "said", to: dara };
+    const changes = recordedChanges([read, rewrite, rewrite, said]);
+    expect(changes.map((one) => [one.agentId, one.title, one.at])).toEqual([
+      ["pip", "Wrote plan.md", 10],
+    ]);
+  });
+
+  it("puts the newest first, drops a live copy of a recorded one and keeps the most recent few", () => {
+    const [recorded] = recordedChanges([rewrite]);
+    if (!recorded) throw new Error("no change");
+    const later = Array.from({ length: SHOWN_CHANGES }, (_, at) => ({
+      ...recorded,
+      key: `live-${at}`,
+      title: `Wrote ${at}.md`,
+      at: 20 + at,
+    }));
+    const kept = latestChanges([recorded], [{ ...recorded, key: "live", at: 11 }, ...later]);
+    expect(kept).toHaveLength(SHOWN_CHANGES);
+    expect(kept[0]?.title).toBe(`Wrote ${SHOWN_CHANGES - 1}.md`);
+    expect(kept.some((one) => one.key === "live")).toBe(false);
+    expect(latestChanges([recorded], [{ ...recorded, key: "live", at: 11 }])).toEqual([recorded]);
   });
 });
 

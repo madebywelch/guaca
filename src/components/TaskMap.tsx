@@ -1,7 +1,7 @@
 import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AgentAvatar } from "../avatars/AgentAvatar";
-import { markerLine } from "../lib/collab";
+import { collabStatus, handoffGist, markerLine, stripLabel } from "../lib/collab";
 import { useDismiss } from "../lib/dismiss";
 import { focusWriting } from "../lib/focus";
 import { useShown } from "../lib/held";
@@ -375,6 +375,11 @@ export function TaskMapCard({
     }
   };
   const name = (id: AgentId) => lookups.byId(id)?.name ?? "Deleted agent";
+  const nameOf = (id: AgentId) => lookups.byId(id)?.name ?? "An agent";
+  const now = Date.now();
+  const settled = !map.inFlight && !checking && !unavailable;
+  const status = collabStatus(map, now);
+  const said = settled ? handoffGist(map) : "";
   const participant = (id: AgentId) => {
     const agent = lookups.byId(id);
     return (
@@ -467,12 +472,15 @@ export function TaskMapCard({
       onKeyDown={onKeyDown}
       data-in-flight={map.inFlight || undefined}
     >
-      {onCollab && !map.inFlight && (
+      {settled ? (
         <button
           type="button"
           className="handoff-marker"
-          title="Show in Collaboration"
-          onClick={onCollab}
+          data-state={status.word}
+          aria-label={stripLabel(map, nameOf, now)}
+          aria-expanded={onCollab ? undefined : open}
+          title={onCollab ? "Show in Collaboration" : open ? "Hide map" : "Show map"}
+          onClick={onCollab ?? onToggle}
         >
           <span className="handoff-marker__faces" aria-hidden="true">
             {map.branches.slice(0, 2).map((branch) => {
@@ -490,37 +498,42 @@ export function TaskMapCard({
             })}
           </span>
           <span className="handoff-marker__line">
-            {markerLine(map, (id) => lookups.byId(id)?.name ?? "An agent", Date.now())}
+            <span className="handoff-marker__who">{markerLine(map, nameOf, now)}</span>
+            {status.word !== "Done" && (
+              <span className="handoff-marker__state"> · {status.word}</span>
+            )}
+            {said && <span className="handoff-marker__gist"> · {said}</span>}
           </span>
-          <Icon name="panel" size={16} />
+          <Icon name={onCollab ? "panel" : open ? "chevron-down" : "chevron-right"} size={16} />
+        </button>
+      ) : (
+        <button type="button" className="task-map__summary" aria-expanded={open} onClick={onToggle}>
+          <strong>
+            {map.inFlight || checking || unavailable
+              ? "Task map"
+              : delivered
+                ? "Hand-off complete"
+                : failed
+                  ? "Hand-off failed"
+                  : "Hand-off ended"}
+          </strong>
+          <span className="task-map__subject">{preview(text, SUMMARY_LENGTH)}</span>
+          <span>
+            {unavailable
+              ? "Map could not refresh"
+              : checking
+                ? "Checking for the result"
+                : map.inFlight
+                  ? waiting
+                    ? `${waiting} waiting for you`
+                    : `Started ${clockLabel(map.brief.createdAt)}`
+                  : failed
+                    ? `${answered} of ${count} answered, ${failed} failed`
+                    : `${answered} of ${count} answered`}
+          </span>
+          <span>{open ? "Hide map" : "Show map"}</span>
         </button>
       )}
-      <button type="button" className="task-map__summary" aria-expanded={open} onClick={onToggle}>
-        <strong>
-          {map.inFlight || checking || unavailable
-            ? "Task map"
-            : delivered
-              ? "Hand-off complete"
-              : failed
-                ? "Hand-off failed"
-                : "Hand-off ended"}
-        </strong>
-        <span className="task-map__subject">{preview(text, SUMMARY_LENGTH)}</span>
-        <span>
-          {unavailable
-            ? "Map could not refresh"
-            : checking
-              ? "Checking for the result"
-              : map.inFlight
-                ? waiting
-                  ? `${waiting} waiting for you`
-                  : `Started ${clockLabel(map.brief.createdAt)}`
-                : failed
-                  ? `${answered} of ${count} answered, ${failed} failed`
-                  : `${answered} of ${count} answered`}
-        </span>
-        <span>{open ? "Hide map" : "Show map"}</span>
-      </button>
       {open && (
         <>
           <div className="task-map__graph" ref={graph}>
