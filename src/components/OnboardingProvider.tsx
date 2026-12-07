@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { hostPlace } from "../lib/host";
 import { api, openExternal } from "../lib/ipc";
 import { type HeldProvider, waitsForHost } from "../lib/onboarding";
-import { PROVIDERS, planLabel, providerFor } from "../lib/providers";
+import { HOST_CONFIGURED, hostKeyFor, PROVIDERS, planLabel, providerFor } from "../lib/providers";
 import { useStore } from "../lib/store";
 import { isUnreachable } from "../lib/transport";
 import {
@@ -171,7 +171,8 @@ export function OnboardingProvider({
   }, [waiting, onDraft, provider, baseUrl, model, apiKey, subscriptionModel, effort]);
 
   const offerHere = !waiting && capabilities.borrowedSignins && hostPlace() === "thisMac";
-  const unconfigured = provider === "compatible" && !settings?.apiKeySet;
+  const unconfigured =
+    provider === "compatible" && !settings?.apiKeySet && !hostKeyFor(baseUrl, settings);
 
   useEffect(() => {
     if (!offerHere || !unconfigured) return;
@@ -191,7 +192,10 @@ export function OnboardingProvider({
 
   const preset = providerFor(baseUrl);
   const savedKey = Boolean(settings?.apiKeySet && endpoint(baseUrl) === endpoint(settings.baseUrl));
-  const needsKey = preset && !preset.local && !savedKey && !apiKey.trim();
+  const hostKeyed = hostKeyFor(baseUrl, settings);
+  const needsKey = preset && !preset.local && !savedKey && !hostKeyed && !apiKey.trim();
+  const claudeByHost = Boolean(settings?.hostKeys?.anthropic);
+  const keyedByHost = Boolean(settings?.hostKeys?.openrouter || settings?.hostKeys?.openai);
   const ineligible = subscription?.signedIn && !subscription.includesCodex;
   const claudeReady = capabilities.claudeProvider && claude?.installed !== false;
   const touched =
@@ -215,7 +219,9 @@ export function OnboardingProvider({
     ? "This host does not offer the claude program, so a plan cannot pay for turns here."
     : claude?.installed === false
       ? `Runs the claude program, which this host does not have. Install it there with ${claude.install}, sign in, then come back.`
-      : "Use a Claude plan through the claude program on your Guaca host. No API key needed.";
+      : claudeByHost
+        ? "Runs the claude program on your Guaca host with the Anthropic key it was started with."
+        : "Use a Claude plan through the claude program on your Guaca host. No API key needed.";
 
   const blockedReason = waiting
     ? provider === "compatible" && needsKey
@@ -531,6 +537,7 @@ export function OnboardingProvider({
         >
           <strong>Claude subscription</strong>
           <span>{claudeBlurb}</span>
+          {claudeByHost && claudeReady && <span className="host-badge">{HOST_CONFIGURED}</span>}
         </button>
         <button
           type="button"
@@ -542,6 +549,7 @@ export function OnboardingProvider({
         >
           <strong>API key</strong>
           <span>Use OpenRouter or OpenAI, with usage billed to that account.</span>
+          {keyedByHost && <span className="host-badge">{HOST_CONFIGURED}</span>}
         </button>
       </div>
 
@@ -572,6 +580,7 @@ export function OnboardingProvider({
           <div className="field">
             <label className="field__label" htmlFor={keyField}>
               API key
+              {hostKeyed && !savedKey && <span className="host-badge">{HOST_CONFIGURED}</span>}
             </label>
             <input
               ref={keyInput}
@@ -585,7 +594,13 @@ export function OnboardingProvider({
               aria-invalid={keyError ? true : undefined}
               aria-describedby={keyError ? keyProblem : undefined}
               data-hold="key"
-              placeholder={savedKey ? "Saved key will be used" : "Paste your provider's API key"}
+              placeholder={
+                savedKey
+                  ? "Saved key will be used"
+                  : hostKeyed
+                    ? "Your host's key will be used"
+                    : "Paste your provider's API key"
+              }
               onChange={(event) => {
                 setApiKey(event.target.value);
                 setKeyError("");
@@ -597,7 +612,7 @@ export function OnboardingProvider({
               </p>
             )}
           </div>
-          {preset?.keyPage && !savedKey && (
+          {preset?.keyPage && !savedKey && !hostKeyed && (
             <div className="onboarding-keyhelp">
               <p>
                 No {preset.name} key yet?{" "}
@@ -654,9 +669,11 @@ export function OnboardingProvider({
               ? "Your host is still starting, so nothing is tested yet. Guaca keeps the key in this window's memory only, then tests it and stores it on your host the moment the host is ready."
               : savedKey
                 ? "Leave the key blank to keep the one saved for this endpoint."
-                : preset
-                  ? `Your ${preset.name} key is stored only on your Guaca host.`
-                  : "Any OpenAI-compatible endpoint works, and one on your own machine may not need a key."}
+                : hostKeyed
+                  ? `Your host was started with its own ${preset?.name ?? "provider"} key, so none is needed here. A key pasted here is stored and used instead.`
+                  : preset
+                    ? `Your ${preset.name} key is stored only on your Guaca host.`
+                    : "Any OpenAI-compatible endpoint works, and one on your own machine may not need a key."}
             {!capabilities.loopbackEndpoints &&
               " This host cannot reach model endpoints on your own computer."}
           </p>

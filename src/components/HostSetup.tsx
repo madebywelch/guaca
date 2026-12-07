@@ -10,6 +10,7 @@ import {
   hostMode,
   localHost,
   type Stall,
+  splitPairLink,
   thisApp,
 } from "../lib/host";
 import { INSTRUCTIONS, RELEASES } from "../lib/releases";
@@ -685,6 +686,7 @@ export function HostChoice({
   const [mode, setMode] = useState<"local" | "remote">(remote ? "remote" : "local");
   const [origin, setOrigin] = useState(remote?.origin ?? "");
   const [token, setToken] = useState("");
+  const [fromLink, setFromLink] = useState(false);
   const [changing, setChanging] = useState(false);
   const address = useRef<HTMLInputElement>(null);
   const change = useRef<HTMLButtonElement>(null);
@@ -809,6 +811,7 @@ export function HostChoice({
     setChanging(false);
     setOrigin(remote?.origin ?? "");
     setToken("");
+    setFromLink(false);
     setError("");
     requestAnimationFrame(() => change.current?.focus());
   };
@@ -972,7 +975,10 @@ export function HostChoice({
         </section>
       ) : (
         <>
-          <p className="field__hint">Use the address and access key supplied by your host.</p>
+          <p className="field__hint">
+            Use the address and access key supplied by your host, or paste its pair link into the
+            address.
+          </p>
           <label className="field">
             <span className="field__label">Host address</span>
             <input
@@ -981,7 +987,12 @@ export function HostChoice({
               placeholder="https://guaca.example.com"
               value={origin}
               disabled={busy}
-              onChange={(event) => setOrigin(event.target.value)}
+              onChange={(event) => {
+                const pair = splitPairLink(event.target.value);
+                setOrigin(pair?.origin ?? event.target.value);
+                if (pair) setToken(pair.token);
+                setFromLink(Boolean(pair));
+              }}
             />
           </label>
           <label className="field">
@@ -992,9 +1003,17 @@ export function HostChoice({
               autoComplete="off"
               value={token}
               disabled={busy}
-              onChange={(event) => setToken(event.target.value)}
+              onChange={(event) => {
+                setToken(event.target.value);
+                setFromLink(false);
+              }}
             />
           </label>
+          {fromLink && (
+            <p className="field__hint" role="status">
+              Filled host and access key from link.
+            </p>
+          )}
         </>
       )}
       {error && (

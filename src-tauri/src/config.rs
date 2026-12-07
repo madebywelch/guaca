@@ -11,6 +11,72 @@ use crate::runtime::guard::GuardLimits;
 
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 pub const DEFAULT_MODEL: &str = "anthropic/claude-sonnet-4.5";
+pub const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+pub const OPENAI_MODEL: &str = "gpt-4.1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostKey {
+    Anthropic,
+    Openai,
+    Openrouter,
+}
+
+impl HostKey {
+    pub const ALL: [HostKey; 3] = [HostKey::Anthropic, HostKey::Openai, HostKey::Openrouter];
+
+    pub fn var(self) -> &'static str {
+        match self {
+            HostKey::Anthropic => "ANTHROPIC_API_KEY",
+            HostKey::Openai => "OPENAI_API_KEY",
+            HostKey::Openrouter => "OPENROUTER_API_KEY",
+        }
+    }
+
+    fn origin(self) -> &'static str {
+        match self {
+            HostKey::Anthropic => "https://api.anthropic.com",
+            HostKey::Openai => "https://api.openai.com",
+            HostKey::Openrouter => "https://openrouter.ai",
+        }
+    }
+
+    pub fn for_endpoint(base_url: &str) -> Option<HostKey> {
+        let origin = reqwest::Url::parse(base_url.trim()).ok()?.origin().ascii_serialization();
+        HostKey::ALL.into_iter().find(|key| key.origin() == origin)
+    }
+
+    fn value(self, env: &dyn Fn(&str) -> Option<String>) -> Option<Secret> {
+        let value = env(self.var())?;
+        let value = value.trim();
+        (!value.is_empty()).then(|| Secret::from(value))
+    }
+}
+
+pub fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HostKeys {
+    pub anthropic: bool,
+    pub openai: bool,
+    pub openrouter: bool,
+}
+
+impl HostKeys {
+    pub fn read(env: &dyn Fn(&str) -> Option<String>) -> Self {
+        Self {
+            anthropic: HostKey::Anthropic.value(env).is_some(),
+            openai: HostKey::Openai.value(env).is_some(),
+            openrouter: HostKey::Openrouter.value(env).is_some(),
+        }
+    }
+
+    pub fn from_env() -> Self {
+        Self::read(&process_env)
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,6 +184,41 @@ impl std::fmt::Debug for InferenceConfig {
 impl InferenceConfig {
     pub fn chat_completions_url(&self) -> String {
         format!("{}/chat/completions", self.base_url.trim_end_matches('/'))
+    }
+
+    pub fn key(&self) -> Secret {
+        self.key_with(&process_env)
+    }
+
+    pub fn key_with(&self, env: &dyn Fn(&str) -> Option<String>) -> Secret {
+        let stored = self.api_key.expose().trim();
+        if !stored.is_empty() {
+            return Secret::from(stored);
+        }
+        self.host_key_with(env).unwrap_or_default()
+    }
+
+    fn host_key_with(&self, env: &dyn Fn(&str) -> Option<String>) -> Option<Secret> {
+        HostKey::for_endpoint(&self.base_url)?.value(env)
+    }
+
+    pub fn key_from_host_with(&self, env: &dyn Fn(&str) -> Option<String>) -> bool {
+        self.api_key.expose().trim().is_empty() && self.host_key_with(env).is_some()
+    }
+
+    pub fn adopt_host_keys(&mut self, keys: HostKeys) -> bool {
+        if *self != InferenceConfig::default() || keys.openrouter {
+            return false;
+        }
+        if keys.anthropic {
+            self.provider = Provider::Claude;
+        } else if keys.openai {
+            self.base_url = OPENAI_BASE_URL.to_string();
+            self.default_model = OPENAI_MODEL.to_string();
+        } else {
+            return false;
+        }
+        true
     }
 
     pub fn is_ready(&self) -> bool {
@@ -361,6 +462,10 @@ pub struct RedactedConfig {
     pub reasoning_effort: ReasoningEffort,
     pub api_key_set: bool,
     pub api_key_hint: String,
+    #[serde(default)]
+    pub api_key_from_host: bool,
+    #[serde(default)]
+    pub host_keys: HostKeys,
     pub request_timeout_secs: u64,
     pub limits: GuardLimits,
     pub subscription_models: Vec<String>,
@@ -388,6 +493,10 @@ pub struct RedactedDelivery {
 
 impl AppConfig {
     pub fn redacted(&self) -> RedactedConfig {
+        self.redacted_with(&process_env)
+    }
+
+    pub fn redacted_with(&self, env: &dyn Fn(&str) -> Option<String>) -> RedactedConfig {
         RedactedConfig {
             operator_name: self.operator_name.clone(),
             e2b_key_set: !self.e2b.api_key.expose().trim().is_empty(),
@@ -411,6 +520,8 @@ impl AppConfig {
             reasoning_effort: self.inference.reasoning_effort,
             api_key_set: !self.inference.api_key.expose().trim().is_empty(),
             api_key_hint: hint_for(self.inference.api_key.expose()),
+            api_key_from_host: self.inference.key_from_host_with(env),
+            host_keys: HostKeys::read(env),
             request_timeout_secs: self.inference.request_timeout_secs,
             limits: self.limits,
             subscription_models: vec![crate::llm::codex::DEFAULT_MODEL.to_string()],
@@ -1322,6 +1433,124 @@ mod tests {
             normalize_base_url("  https://example.com/v1///  ").unwrap(),
             "https://example.com/v1"
         );
+    }
+
+    fn host_env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |name| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
+    }
+
+    fn at(base_url: &str) -> InferenceConfig {
+        InferenceConfig { base_url: base_url.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn an_empty_or_blank_host_key_is_no_key_at_all() {
+        let env = host_env(&[
+            ("ANTHROPIC_API_KEY", ""),
+            ("OPENAI_API_KEY", "   "),
+            ("OPENROUTER_API_KEY", "\t\n"),
+        ]);
+        assert_eq!(HostKeys::read(&env), HostKeys::default());
+        for url in [DEFAULT_BASE_URL, OPENAI_BASE_URL, "https://api.anthropic.com/v1"] {
+            assert!(at(url).key_with(&env).is_empty(), "{url}");
+            assert!(!at(url).key_from_host_with(&env), "{url}");
+        }
+    }
+
+    #[test]
+    fn each_host_key_pays_only_for_its_own_endpoint() {
+        let env = host_env(&[
+            ("ANTHROPIC_API_KEY", " sk-ant-r0-placeholder "),
+            ("OPENAI_API_KEY", "sk-proj-r0-placeholder"),
+            ("OPENROUTER_API_KEY", "sk-or-r0-placeholder"),
+        ]);
+        assert_eq!(
+            HostKeys::read(&env),
+            HostKeys { anthropic: true, openai: true, openrouter: true }
+        );
+        assert_eq!(at(DEFAULT_BASE_URL).key_with(&env).expose(), "sk-or-r0-placeholder");
+        assert_eq!(at(OPENAI_BASE_URL).key_with(&env).expose(), "sk-proj-r0-placeholder");
+        assert_eq!(
+            at("https://api.anthropic.com/v1").key_with(&env).expose(),
+            "sk-ant-r0-placeholder",
+            "trimmed"
+        );
+        assert!(at("https://api.groq.com/openai/v1").key_with(&env).is_empty());
+        assert!(at("http://localhost:1234/v1").key_with(&env).is_empty());
+        assert!(at("https://openrouter.ai.attacker.example/v1").key_with(&env).is_empty());
+        assert!(at("http://openrouter.ai/api/v1").key_with(&env).is_empty(), "never over http");
+    }
+
+    #[test]
+    fn a_stored_key_outranks_the_one_the_host_was_started_with() {
+        let env = host_env(&[("OPENROUTER_API_KEY", "sk-or-r0-placeholder")]);
+        let mut config = at(DEFAULT_BASE_URL);
+        config.api_key = "sk-or-stored".into();
+        assert_eq!(config.key_with(&env).expose(), "sk-or-stored");
+        assert!(!config.key_from_host_with(&env));
+        config.api_key = "   ".into();
+        assert_eq!(config.key_with(&env).expose(), "sk-or-r0-placeholder");
+        assert!(config.key_from_host_with(&env));
+    }
+
+    #[test]
+    fn the_page_learns_a_host_key_is_there_and_never_what_it_is() {
+        let env = host_env(&[
+            ("ANTHROPIC_API_KEY", "sk-ant-hunter2-anthropic"),
+            ("OPENAI_API_KEY", "sk-proj-hunter2-openai"),
+            ("OPENROUTER_API_KEY", "sk-or-hunter2-openrouter"),
+        ]);
+        let config = AppConfig::default();
+        let redacted = config.redacted_with(&env);
+        assert!(redacted.api_key_from_host);
+        assert!(!redacted.api_key_set, "nothing is stored");
+        assert_eq!(redacted.api_key_hint, "");
+        assert_eq!(
+            redacted.host_keys,
+            HostKeys { anthropic: true, openai: true, openrouter: true }
+        );
+        let page = serde_json::to_string(&redacted).unwrap();
+        assert!(page.contains("\"apiKeyFromHost\":true"), "{page}");
+        assert!(page.contains("\"hostKeys\":{"), "{page}");
+        let debugged = format!("{redacted:?} {config:?}");
+        assert!(!page.contains("hunter2"), "a host key reached the page: {page}");
+        assert!(!debugged.contains("hunter2"), "{debugged}");
+    }
+
+    #[test]
+    fn a_settled_choice_is_never_replaced_by_a_host_key() {
+        let keys = HostKeys { anthropic: true, openai: true, openrouter: false };
+        let mut chosen = InferenceConfig { provider: Provider::Chatgpt, ..Default::default() };
+        assert!(!chosen.adopt_host_keys(keys));
+        assert_eq!(chosen.provider, Provider::Chatgpt);
+        let mut keyed = InferenceConfig { api_key: "sk-or-stored".into(), ..Default::default() };
+        assert!(!keyed.adopt_host_keys(keys));
+        assert_eq!(keyed.base_url, DEFAULT_BASE_URL);
+        let mut elsewhere = at("https://api.groq.com/openai/v1");
+        assert!(!elsewhere.adopt_host_keys(keys));
+        let mut fresh = InferenceConfig::default();
+        assert!(!fresh.adopt_host_keys(HostKeys::default()));
+        assert_eq!(fresh, InferenceConfig::default());
+    }
+
+    #[test]
+    fn a_fresh_host_pays_with_the_key_it_was_started_with() {
+        let mut openrouter = InferenceConfig::default();
+        let all = HostKeys { anthropic: true, openai: true, openrouter: true };
+        assert!(!openrouter.adopt_host_keys(all), "the default endpoint already reads its key");
+        assert_eq!(openrouter, InferenceConfig::default());
+
+        let mut anthropic = InferenceConfig::default();
+        let keys = HostKeys { anthropic: true, openai: true, openrouter: false };
+        assert!(anthropic.adopt_host_keys(keys));
+        assert_eq!(anthropic.provider, Provider::Claude);
+
+        let mut openai = InferenceConfig::default();
+        assert!(openai.adopt_host_keys(HostKeys { openai: true, ..Default::default() }));
+        assert_eq!(openai.provider, Provider::Compatible);
+        assert_eq!(openai.base_url, OPENAI_BASE_URL);
+        assert_eq!(openai.default_model, OPENAI_MODEL);
+        assert!(openai.api_key.is_empty(), "the key stays in the environment");
     }
 
     #[test]

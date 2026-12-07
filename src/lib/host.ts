@@ -271,3 +271,22 @@ export function hostPill(facts: {
         : HEALTH_WORDS[health];
   return { name, health, word, text: `${name} · ${word}` };
 }
+
+function tokenIn(params: string): string {
+  return new URLSearchParams(params).get("token")?.trim() ?? "";
+}
+
+export function splitPairLink(value: string): { origin: string; token: string } | null {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const token = tokenIn(url.hash.replace(/^#/, "")) || tokenIn(url.search);
+  if (!token) return null;
+  url.hash = "";
+  url.searchParams.delete("token");
+  return { origin: url.toString().replace(/\/+$/, ""), token };
+}

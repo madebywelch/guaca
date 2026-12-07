@@ -59,10 +59,11 @@ export function ClaudeSignin({
   enabled = true,
 }: {
   onReady?: (ready: boolean) => void;
-  row?: (action: ReactNode, signedIn: boolean) => ReactNode;
+  row?: (action: ReactNode, signedIn: boolean, byHost: boolean) => ReactNode;
   enabled?: boolean;
 }) {
   const [signedIn, setSignedIn] = useState(false);
+  const [byHost, setByHost] = useState(false);
   const [checking, setChecking] = useState(true);
   const [session, setSession] = useState<Session | null>(null);
   const [code, setCode] = useState("");
@@ -78,6 +79,7 @@ export function ClaudeSignin({
       (status) => {
         if (generation.current === current) {
           setSignedIn(status.signedIn);
+          setByHost(Boolean(status.byHost));
           setChecking(false);
         }
       },
@@ -184,11 +186,17 @@ export function ClaudeSignin({
   const expanded = Boolean(session || busy || error);
   return (
     <div className="claude-signin" data-expanded={Boolean(row && expanded)}>
-      {row?.(action, signedIn)}
+      {row?.(action, signedIn, byHost)}
       {(!row || expanded) && (
         <div className="claude-signin__panel">
           {signedIn ? (
-            !row && <p>Signed in to Claude on this host.</p>
+            !row && (
+              <p>
+                {byHost
+                  ? "Configured by host environment: the claude program uses the Anthropic key your host was started with."
+                  : "Signed in to Claude on this host."}
+              </p>
+            )
           ) : session ? (
             <>
               <ol className="claude-signin__steps">

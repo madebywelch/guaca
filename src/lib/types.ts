@@ -534,6 +534,12 @@ export interface SlackStatus {
   problem: string | null;
 }
 
+export interface HostKeys {
+  anthropic: boolean;
+  openai: boolean;
+  openrouter: boolean;
+}
+
 export interface Settings {
   operatorName: string;
   e2bKeySet: boolean;
@@ -553,6 +559,8 @@ export interface Settings {
   reasoningEffort: ReasoningEffort;
   apiKeySet: boolean;
   apiKeyHint: string;
+  apiKeyFromHost?: boolean;
+  hostKeys?: HostKeys;
   requestTimeoutSecs: number;
   limits: GuardLimits;
   subscriptionModels: string[];
@@ -646,6 +654,7 @@ export interface SettingsPatch {
 
 export interface ClaudeSigninStatus {
   signedIn: boolean;
+  byHost?: boolean;
 }
 
 export interface ClaudeSignin {

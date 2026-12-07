@@ -30,6 +30,14 @@ pub async fn find() -> Vec<Pickup> {
     [claude, codex].into_iter().flatten().collect()
 }
 
+pub fn paid_by_host(keys: crate::config::HostKeys) -> bool {
+    keys.anthropic
+}
+
+pub async fn claude_pays(program: &str, keys: crate::config::HostKeys) -> bool {
+    paid_by_host(keys) || from_claude(program).await.is_some()
+}
+
 pub(crate) async fn from_claude(program: &str) -> Option<Pickup> {
     let status = answer(program, &["auth", "status"]).await?.claude_status()?;
     if !status.logged_in || !matches!(status.auth_method.as_str(), "claude.ai" | "oauth_token") {
@@ -140,6 +148,25 @@ mod tests {
             0,
         );
         assert_eq!(from_claude(&at).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_key_the_host_was_started_with_pays_for_claude_turns_without_a_plan() {
+        let (_dir, at) = says(
+            r#"{"loggedIn":true,"authMethod":"api_key","apiKeySource":"ANTHROPIC_API_KEY"}"#,
+            0,
+        );
+        let keyed = crate::config::HostKeys { anthropic: true, ..Default::default() };
+        assert!(claude_pays(&at, keyed).await);
+        assert!(!claude_pays(&at, crate::config::HostKeys::default()).await);
+        let others = crate::config::HostKeys { openai: true, openrouter: true, anthropic: false };
+        assert!(!claude_pays(&at, others).await, "only an Anthropic key pays for claude");
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_plan_pays_for_claude_turns_with_no_host_key() {
+        let (_dir, at) = says(r#"{"loggedIn":true,"authMethod":"claude.ai"}"#, 0);
+        assert!(claude_pays(&at, crate::config::HostKeys::default()).await);
     }
 
     #[tokio::test]

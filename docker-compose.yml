@@ -16,6 +16,8 @@ services:
       GUACA_BROKER_BEARER: ${GUACA_BROKER_BEARER:-}
       TZ: ${TZ:-UTC}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     init: true

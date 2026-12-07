@@ -10,6 +10,7 @@ import {
   type HeldProvider,
   heldStart,
   holdStart,
+  paidWith,
   readFirstTask,
   saveCrewOffer,
   saveFirstTask,
@@ -96,6 +97,11 @@ export function Onboarding({
   const refreshAgents = useStore((state) => state.refreshAgents);
   const select = useStore((state) => state.select);
   const setSettings = useStore((state) => state.setSettings);
+  const claudeOffered = useStore((state) => state.capabilities.claudeProvider);
+  const [claudePlan, setClaudePlan] = useState(false);
+  const known = settings !== null;
+  const settled = !waiting && paidWith(settings) !== null;
+  const paid = waiting ? null : paidWith(settings, claudePlan);
   const task = FIRST_TASKS.find((entry) => entry.id === draft.task)!;
   const members = task.group.map((member) => ({
     ...member,
@@ -127,6 +133,22 @@ export function Onboarding({
   useEffect(() => {
     if (hostDown && pane.current) pane.current.scrollTop = 0;
   }, [hostDown]);
+
+  useEffect(() => {
+    if (waiting || !known || settled || !claudeOffered) return;
+    let live = true;
+    void Promise.resolve()
+      .then(() => api.claudeSigninStatus())
+      .then(
+        (status) => {
+          if (live) setClaudePlan(status.signedIn);
+        },
+        () => {},
+      );
+    return () => {
+      live = false;
+    };
+  }, [waiting, known, settled, claudeOffered]);
 
   useEffect(() => {
     if (waiting)
@@ -262,6 +284,8 @@ export function Onboarding({
     setBusy(true);
     onStarting();
     try {
+      if (!settled && claudePlan && settings?.provider !== "claude")
+        setSettings(await api.updateSettings({ provider: "claude" }));
       if (next.agentId && !hired)
         throw new Error(
           `${name} is no longer available. Choose another task below; your brief is kept here.`,
@@ -329,7 +353,9 @@ export function Onboarding({
     ? " as soon as your host is ready, so you can press it now"
     : applying
       ? " once Guaca has tested your key on your host"
-      : ", using the provider you just connected";
+      : paid && !chosen
+        ? `, using ${paid}`
+        : ", using the provider you just connected";
 
   const warning = storageError && (
     <div className="banner banner--error" role="alert">
@@ -383,12 +409,14 @@ export function Onboarding({
               ["provider", "Connect AI"],
               ["start", "Start"],
             ] as const
-          ).map(([id, label], index) => (
-            <li key={id} aria-current={step === id ? "step" : undefined}>
-              <span>{index + 1}</span>
-              {label}
-            </li>
-          ))}
+          )
+            .filter(([id]) => id !== "provider" || !paid || step === "provider")
+            .map(([id, label], index) => (
+              <li key={id} aria-current={step === id ? "step" : undefined}>
+                <span>{index + 1}</span>
+                {label}
+              </li>
+            ))}
         </ol>
         {step === "task" ? (
           <>
@@ -447,7 +475,9 @@ export function Onboarding({
                 aria-describedby={continueHint}
                 disabled={!draft.brief.trim()}
                 onClick={() =>
-                  setStep(!waiting && chosen && (linked || applying) ? "start" : "provider")
+                  setStep(
+                    paid || (!waiting && chosen && (linked || applying)) ? "start" : "provider",
+                  )
                 }
               >
                 Continue
@@ -455,9 +485,11 @@ export function Onboarding({
               <span id={continueHint}>
                 {!draft.brief.trim()
                   ? "Pick one of the tasks above, or write your own brief, to continue."
-                  : settings?.provider === "compatible" && !settings.apiKeySet
-                    ? "Next: add an API key or connect ChatGPT."
-                    : "No Guaca account needed."}
+                  : paid
+                    ? `Your agents use ${paid}. Next: review and start.`
+                    : settings?.provider === "compatible" && !settings.apiKeySet
+                      ? "Next: add an API key or connect ChatGPT."
+                      : "No Guaca account needed."}
               </span>
             </div>
             {!waiting && (
@@ -579,9 +611,19 @@ export function Onboarding({
                   type="button"
                   className="btn"
                   disabled={busy}
-                  onClick={() => setStep("provider")}
+                  onClick={() => setStep(paid && !chosen ? "task" : "provider")}
                 >
                   Back
+                </button>
+              )}
+              {paid && !chosen && !draft.agentId && !draft.key && !queued && (
+                <button
+                  type="button"
+                  className="btn btn--quiet"
+                  disabled={busy}
+                  onClick={() => setStep("provider")}
+                >
+                  Change provider
                 </button>
               )}
               {queued && (

@@ -34,7 +34,13 @@ import {
   type Typeface,
   UI_SCALES,
 } from "../lib/prefs";
-import { type Provider as Preset, planLabel, providerFor } from "../lib/providers";
+import {
+  HOST_CONFIGURED,
+  hostKeyFor,
+  type Provider as Preset,
+  planLabel,
+  providerFor,
+} from "../lib/providers";
 import { SeasonContext } from "../lib/season";
 import { SECTION_GROUPS, SECTION_LABELS, type Section } from "../lib/sections";
 import { type SettingsDraft, useStore } from "../lib/store";
@@ -1040,7 +1046,7 @@ export function SettingsPage({ request, onSection, notices }: Props) {
 
                 <ClaudeSignin
                   enabled={capabilities.claudeProvider && claudeInstalled === true}
-                  row={(action, signedIn) => (
+                  row={(action, signedIn, byHost) => (
                     <div
                       className="preset preset--plain"
                       aria-current={provider === "claude"}
@@ -1059,7 +1065,9 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                             ? "Not offered by this host"
                             : claudeInstalled === false
                               ? "Install the claude program"
-                              : "Runs the claude program"}
+                              : byHost
+                                ? HOST_CONFIGURED
+                                : "Runs the claude program"}
                         </span>
                       </span>
                       {!capabilities.claudeProvider ? (
@@ -1124,6 +1132,7 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                       baseUrl={baseUrl}
                       active={true}
                       keySet={Boolean(settings?.apiKeySet)}
+                      hostKeys={settings?.hostKeys}
                       loopback={capabilities.loopbackEndpoints}
                       onChoose={choose}
                     />
@@ -1152,11 +1161,15 @@ export function SettingsPage({ request, onSection, notices }: Props) {
                       editing={editingApiKey}
                       onEdit={setEditingApiKey}
                       busy={busy}
-                      placeholder="sk-or-v1-…"
+                      placeholder={
+                        hostKeyFor(baseUrl, settings) ? "Your host's key is used" : "sk-or-v1-…"
+                      }
                     >
                       {settings?.apiKeySet && editingApiKey
                         ? "Blank keeps the saved key, including when changing endpoints."
-                        : undefined}
+                        : !settings?.apiKeySet && hostKeyFor(baseUrl, settings)
+                          ? `${HOST_CONFIGURED}: your host was started with its own ${providerFor(baseUrl)?.name} key. A key saved here is used instead.`
+                          : undefined}
                     </ApiKeyField>
 
                     <label className="field">

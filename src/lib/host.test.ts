@@ -258,3 +258,33 @@ describe("the host pill and where the host runs", () => {
     ).toMatchObject({ health: "unreachable", text: `This Mac · last heard ${clock}` });
   });
 });
+
+describe("a pasted pair link", () => {
+  it.each([
+    ["https://host.ring0.run/#token=abc123", "https://host.ring0.run", "abc123"],
+    ["https://host.ring0.run#token=abc123", "https://host.ring0.run", "abc123"],
+    ["  https://host.ring0.run/#token=abc123  ", "https://host.ring0.run", "abc123"],
+    ["https://host.ring0.run/#token=a%2Fb%3Dc%2B", "https://host.ring0.run", "a/b=c+"],
+    ["https://host.ring0.run/?token=abc123", "https://host.ring0.run", "abc123"],
+    ["https://host.ring0.run/app/?token=abc123&x=1", "https://host.ring0.run/app/?x=1", "abc123"],
+    ["https://host.ring0.run/app/#token=abc123", "https://host.ring0.run/app", "abc123"],
+    ["http://localhost:8787/#token=abc123", "http://localhost:8787", "abc123"],
+  ])("splits %s", async (link, origin, token) => {
+    const { splitPairLink } = await import("./host");
+    expect(splitPairLink(link)).toEqual({ origin, token });
+  });
+
+  it.each([
+    "https://host.ring0.run",
+    "https://host.ring0.run/",
+    "https://host.ring0.run/#token=",
+    "https://host.ring0.run/#token=%20%20",
+    "https://host.ring0.run/#other=abc",
+    "host.ring0.run/#token=abc123",
+    "javascript:alert(1)#token=abc123",
+    "",
+  ])("leaves %j alone", async (text) => {
+    const { splitPairLink } = await import("./host");
+    expect(splitPairLink(text)).toBeNull();
+  });
+});

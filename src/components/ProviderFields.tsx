@@ -1,18 +1,33 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../lib/ipc";
-import { PROVIDERS, type Provider as Preset, providerFor, providerReady } from "../lib/providers";
+import {
+  HOST_CONFIGURED,
+  hostKeyFor,
+  PROVIDERS,
+  type Provider as Preset,
+  providerFor,
+  providerReady,
+} from "../lib/providers";
 import { hosted } from "../lib/transport";
-import type { SubscriptionModel as Model, ReasoningEffort } from "../lib/types";
+import type { HostKeys, SubscriptionModel as Model, ReasoningEffort } from "../lib/types";
 
 interface PresetProps {
   baseUrl: string;
   active: boolean;
   keySet: boolean;
+  hostKeys?: HostKeys;
   loopback: boolean;
   onChoose: (preset: Preset) => void;
 }
 
-export function ProviderPresets({ baseUrl, active, keySet, loopback, onChoose }: PresetProps) {
+export function ProviderPresets({
+  baseUrl,
+  active,
+  keySet,
+  hostKeys,
+  loopback,
+  onChoose,
+}: PresetProps) {
   const current = providerFor(baseUrl);
   return (
     <>
@@ -25,6 +40,7 @@ export function ProviderPresets({ baseUrl, active, keySet, loopback, onChoose }:
       {PROVIDERS.map((preset) => {
         const chosen = active && current?.id === preset.id;
         const withheld = Boolean(preset.local) && !loopback;
+        const fromHost = hostKeyFor(preset.baseUrl, { hostKeys }) && !(chosen && keySet);
         return (
           <button
             key={preset.id}
@@ -42,6 +58,8 @@ export function ProviderPresets({ baseUrl, active, keySet, loopback, onChoose }:
               <span className="preset__state" data-ready="false">
                 Not from a server
               </span>
+            ) : fromHost ? (
+              <span className="preset__state host-badge">{HOST_CONFIGURED}</span>
             ) : preset.local ? (
               <span className="preset__state" data-ready="true">
                 {hosted ? "On the backend" : "On this machine"}

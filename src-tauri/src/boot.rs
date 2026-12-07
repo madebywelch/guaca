@@ -78,6 +78,12 @@ pub async fn open(
 
     let mut app_config =
         config::load(&config_path).map_err(|err| format!("could not read the settings: {err}"))?;
+    if app_config.inference.adopt_host_keys(config::HostKeys::from_env()) {
+        tracing::info!(
+            provider = app_config.inference.provider.as_str(),
+            "paying with a key the host was started with"
+        );
+    }
     if crate::webhook::prepare(&mut app_config.webhook) {
         config::save(&config_path, &app_config)
             .map_err(|err| format!("could not save webhook settings: {err}"))?;

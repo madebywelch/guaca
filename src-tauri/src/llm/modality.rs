@@ -93,11 +93,9 @@ impl Registry {
         base: &str,
     ) -> (HashMap<String, Modalities>, Duration) {
         let url = format!("{base}/models");
-        let mut request = self.http.get(&url);
-        let key = cfg.api_key.expose().trim();
-        if !key.is_empty() {
-            request = request.bearer_auth(key);
-        }
+        let key = cfg.key();
+        let request =
+            crate::llm::openrouter::authorize(self.http.get(&url), &cfg.base_url, key.expose());
 
         let listing = match request.send().await {
             Ok(response) if response.status().is_success() => response.json::<Listing>().await,
