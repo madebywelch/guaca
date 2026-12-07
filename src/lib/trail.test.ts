@@ -425,6 +425,28 @@ describe("what a rewrite changed", () => {
     expect(stepDiff(ran!)).toBeNull();
   });
 
+  it("compares a rewritten document with its own content, and a new one against nothing", () => {
+    const rewritten = {
+      ...call("write_document", { name: "plan.md", content: "# Plan\nShip Friday." }),
+      replaced: "# Plan\nShip Monday.",
+    };
+    const [step] = steps(rewritten);
+    expect(step?.title).toBe("Wrote plan.md");
+    expect(step?.target).toBeNull();
+    expect(stepDiff(step!)?.map((line) => `${line.kind}:${line.text}`)).toEqual([
+      "same:# Plan",
+      "removed:Ship Monday.",
+      "added:Ship Friday.",
+    ]);
+    const [fresh] = steps({
+      ...call("write_document", { name: "a.md", content: "One" }),
+      replaced: "",
+    });
+    expect(stepDiff(fresh!)).toEqual([{ kind: "added", text: "One" }]);
+    const [unrecorded] = steps(call("write_document", { name: "a.md", content: "One" }));
+    expect(stepDiff(unrecorded!)).toBeNull();
+  });
+
   it("has nothing to draw where a rewrite cleared a memory that was empty", () => {
     const [step] = steps(rewrote("", ""));
     expect(stepDiff(step!)).toBeNull();

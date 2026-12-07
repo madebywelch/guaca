@@ -219,7 +219,7 @@ def check_framing(w: World, hero: bool) -> None:
             const buttons = [...(question?.querySelectorAll('button:enabled') ?? [])];
             const composer = document.querySelector('.composer');
             const foot = composer.querySelector('.composer__foot');
-            const handoff = log.querySelector('.task-map__summary[aria-expanded="false"]');
+            const handoff = log.querySelector('.handoff-marker');
             const messages = [...log.querySelectorAll('article.msg')];
             const bubble = message => message.querySelector('.msg__bubble, .result') ?? message;
             const turns = messages.filter(message => fits(bubble(message), transcript));
@@ -248,8 +248,9 @@ def check_framing(w: World, hero: bool) -> None:
                         && text.includes('Hero image: 180 KB → 2.4 MB')
                         && text.includes('First paint on a phone: 1.1 s → 3.8 s');
                 }),
-                handoff: fits(handoff, transcript) && handoff.innerText.includes('Hand-off complete')
-                    && handoff.innerText.includes('1 of 1 answered'),
+                handoff: fits(handoff, transcript) && handoff.innerText.startsWith('Dara → Pip · ')
+                    && handoff.getAttribute('aria-label').includes('1 of 1 answered')
+                    && !handoff.closest('.task-map').querySelector('.task-map__summary'),
                 turns: turns.map(operator),
                 fix: turns.some(message => operator(message) && message.innerText.includes(fix)),
                 fixed: turns.some(message => dara(message) && message.innerText.includes(fixed)),
@@ -327,7 +328,7 @@ def capture(directory: Path, library: Path, binary: Path) -> None:
                 w.wait("all seven roster states and the question count are drawn", lambda:
                        all(roster_status(w, name) == status for name, (status, _) in ROSTER.items())
                        and ui.find("button", "For you, 1 question"))
-                w.wait("the hand-off summary is drawn", lambda: ui.find("button", "Hand-off complete", exact=False))
+                w.wait("the hand-off summary is drawn", lambda: ui.find("button", "Hand-off done", exact=False))
             ui.click("heading", "Dara")
 
             for theme, scheme in (("paper", "light"), ("ink", "dark")):

@@ -83,38 +83,35 @@
 }
 
 .task-map:has(> .handoff-marker) {
-  display: grid;
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
-  align-items: center;
+  background: transparent;
 }
 
-.task-map:has(> .handoff-marker) > :not(.handoff-marker, .task-map__summary) {
-  grid-column: 1 / -1;
-}
-
-.task-map:has(> .handoff-marker) .task-map__summary {
-  padding-left: var(--space-3);
+.task-map:has(> .handoff-marker[aria-expanded="true"]) {
+  background: var(--raised);
 }
 
 .handoff-marker {
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  width: 100%;
   min-width: 0;
-  margin-left: var(--space-3);
-  padding: var(--space-2) var(--space-3);
+  min-height: var(--control-h-sm);
+  padding: var(--space-1) var(--space-4);
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-card);
   background: none;
-  color: var(--text);
+  color: var(--muted);
   font: inherit;
   font-size: var(--type-support);
+  text-align: left;
   cursor: pointer;
-  transition: background var(--tempo-tap) var(--ease);
+  transition: background var(--tempo-tap) var(--ease), color var(--tempo-tap) var(--ease);
 }
 
 .handoff-marker:hover {
   background: var(--control-tint);
+  color: var(--text);
 }
 
 .handoff-marker__faces {
@@ -127,15 +124,28 @@
 }
 
 .handoff-marker__line {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
+.handoff-marker__gist {
+  color: var(--faint);
+}
+
+.handoff-marker:hover .handoff-marker__gist {
+  color: var(--muted);
+}
+
+.handoff-marker[data-state="Failed"] .handoff-marker__state {
+  color: var(--danger);
+}
+
 .handoff-marker .icon {
   flex: none;
-  color: var(--muted);
+  color: var(--faint);
 }
 
 .task-map__summary strong {

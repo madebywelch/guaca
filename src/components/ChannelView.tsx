@@ -351,7 +351,7 @@ export function ChannelView({
                         lookups={lookups}
                         open={unfolded.has(endedMap.runId)}
                         onToggle={() => toggle(endedMap.runId)}
-                        onCollab={showCollab}
+                        onCollab={wide ? showCollab : undefined}
                         checking={checking.has(endedMap.runId)}
                         unavailable={unavailableMap}
                       />
@@ -375,7 +375,7 @@ export function ChannelView({
                             map={resultMap}
                             lookups={lookups}
                             delivered
-                            onCollab={showCollab}
+                            onCollab={wide ? showCollab : undefined}
                             open={unfolded.has(resultMap.runId)}
                             onToggle={() => toggle(resultMap.runId)}
                           />

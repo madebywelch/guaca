@@ -21,6 +21,7 @@ export interface Step {
   title: string;
   target: string | null;
   replaced: string | null;
+  after: string | null;
   where: string | null;
   said: string;
   told: string | null;
@@ -367,6 +368,12 @@ function readable(name: string): string {
   return words === "" ? name : words[0]!.toUpperCase() + words.slice(1);
 }
 
+function written(part: ToolCallPart): string | null {
+  if (part.name !== "write_document") return null;
+  const content = asRecord(part.arguments).content;
+  return typeof content === "string" ? content : null;
+}
+
 export function trailStep(part: ToolCallPart, key: string): Step {
   const { title, target, where } = describe(part.name, asRecord(part.arguments));
   const { spent, rest } = readSpent(outcomeText(part.outcome));
@@ -378,6 +385,7 @@ export function trailStep(part: ToolCallPart, key: string): Step {
     title: failed ? attempt(title) : title,
     target,
     replaced: typeof part.replaced === "string" ? part.replaced : null,
+    after: written(part),
     where: where ?? null,
     said: plain ?? rest,
     told: plain === null ? null : rest,
@@ -668,7 +676,7 @@ export function saysMore(step: Step): boolean {
 
 export function stepDiff(step: Step): DiffLine[] | null {
   if (step.replaced === null) return null;
-  const diff = lineDiff(step.replaced, step.target ?? "");
+  const diff = lineDiff(step.replaced, step.after ?? step.target ?? "");
   return diff.length > 0 ? diff : null;
 }
 

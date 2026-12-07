@@ -1481,6 +1481,21 @@ def opens_remainder(d: dict, names: tuple[str, ...]) -> bool:
 
 
 HOST_WORDS = ("Host", "host", "healthy", "Healthy", "Ring0", "This Mac", "/health", "Last heard", "Switch")
+NARROW = (900, 820)
+R_MEMORY = "Filings are read from the annual report, not the press release."
+
+HANDOFF_STRIP = """(() => {
+  const strip = document.querySelector('.pane__scroll .handoff-marker');
+  if (!strip) return null;
+  const card = strip.closest('.task-map');
+  return {
+    text: strip.innerText,
+    label: strip.getAttribute('aria-label'),
+    buttons: card.querySelectorAll(':scope > button').length,
+    legacy: card.querySelectorAll('.task-map__summary').length,
+  };
+})()"""
+
 COLLAB_RAIL = """(() => {
   const rail = document.querySelector('aside.collab');
   if (!rail) return null;
@@ -1490,6 +1505,7 @@ COLLAB_RAIL = """(() => {
     words: [...rail.querySelectorAll('.collab__word')].map(word => word.innerText),
     people: [...rail.querySelectorAll('.collab__person .collab__role')].map(role => role.innerText),
     hostParts: rail.querySelectorAll('.host-dot, .host-pill, .host-pop, .statusbar__host').length,
+    changes: [...rail.querySelectorAll('.collab__change summary')].map(change => change.innerText),
   };
 })()"""
 
@@ -1518,7 +1534,7 @@ def scenario_handoff(w: World) -> None:
                 return say("I asked Analyst to check.") if results else call(
                     "send_message", to=["Analyst"], text="Find the unavailable figures.", intent="work")
         if c.speaker == "Researcher" and (FILINGS_Q in c.last_user or LEASE_Q in c.last_user):
-            return say(R_SAYS)
+            return say(R_SAYS) if results else call("update_memory", content=R_MEMORY)
         if c.speaker == "Analyst" and FILINGS_Q in c.last_user:
             return held(analyst, say(A_SAYS))
         if c.speaker == "Analyst" and LEASE_Q in c.last_user:
@@ -1647,28 +1663,32 @@ def scenario_handoff(w: World) -> None:
     w.wait("the colleague's message opens before delivery",
            lambda: ui.find("dialog", "Message from Researcher"))
     analyst.set()
-    w.wait("the map folds once the result lands", lambda: ui.evaluate(
-        "[...document.querySelectorAll('.pane__scroll .task-map__summary')]"
-        ".some(summary => summary.innerText.includes('Hand-off complete'))"))
+    w.wait("the map folds once the result lands", lambda: ui.evaluate(HANDOFF_STRIP))
     w.check("a colleague's open message stays readable after the pinned task settles",
             ui.find("dialog", "Message from Researcher")
             and ui.evaluate("document.querySelector('.task-map__detail .md')?.innerText") == R_SAYS,
             observed=R_SAYS)
     ui.click("button", "Close")
-    w.check("after the reply the hand-off folds to one line that says both answered",
+    strip = ui.evaluate(HANDOFF_STRIP)
+    w.check("after the reply the hand-off folds to one quiet line that says both answered and what came back",
             not card_text(w) and BOTH_SAID in conversation(w)
-            and ui.find("button", "2 of 2 answered", exact=False),
-            observed={"folded": not card_text(w), "answered": 2}, shot=True)
-    ui.click("button", "Hand-off complete", exact=False)
-    w.check("the folded line opens onto both answers",
+            and ui.find("button", "2 of 2 answered", exact=False)
+            and strip["buttons"] == 1 and not strip["legacy"] and "\n" not in strip["text"]
+            and strip["text"].startswith(f"{AGENT} → ") and A_SAYS[:20] in strip["text"]
+            and not any(word in strip["text"] for word in ("Hand-off complete", "answered", "Show map")),
+            observed=strip, shot=True)
+    ui.viewport(*NARROW)
+    ui.click("button", "Hand-off done", exact=False)
+    w.check("where the pane cannot open, the line unfolds onto both answers",
             R_SAYS in card_text(w) and A_SAYS in card_text(w), observed=True, detail=card_text(w))
     ui.click("button", "Open Researcher’s message")
     w.check("opening a colleague's message shows their recorded words",
             ui.evaluate("document.querySelector('.task-map__detail .md')?.innerText") == R_SAYS,
             observed=R_SAYS)
     ui.click("button", "Close")
-    ui.click("button", "Hand-off complete", exact=False)
+    ui.click("button", "Hand-off done", exact=False)
     w.wait("the opened hand-off folds again", lambda: not card_text(w))
+    ui.viewport(*look.FRAME)
 
     rail = ui.evaluate(COLLAB_RAIL)
     w.check("the Collaboration pane chains the hand-off to both colleagues and names who took part",
@@ -1678,6 +1698,14 @@ def scenario_handoff(w: World) -> None:
     w.check("the Collaboration pane holds no host information",
             rail and not any(word in rail["text"] for word in HOST_WORDS) and not rail["hostParts"],
             observed=rail and rail["text"])
+    w.check("the memory a colleague rewrote is still in Changes after every turn has ended",
+            rail and rail["changes"] == ["Updated its memory+1-0"], observed=rail and rail["changes"])
+    ui.evaluate("location.reload()")
+    w.wait("the conversation and its hand-off line come back after a reload",
+           lambda: ui.evaluate(HANDOFF_STRIP) and (ui.evaluate(COLLAB_RAIL) or {}).get("changes"))
+    reloaded = ui.evaluate(COLLAB_RAIL)
+    w.check("the rewritten memory is still in Changes after a reload",
+            reloaded["changes"] == ["Updated its memory+1-0"], observed=reloaded["changes"])
     ui.click("button", "Close Collaboration")
     w.wait("the Collaboration pane closes", lambda: not ui.evaluate(COLLAB_RAIL))
     ui.evaluate("document.querySelector('.pane__scroll .handoff-marker').click()")
@@ -3767,7 +3795,7 @@ def scenario_firstgroup(w: World) -> None:
                                                                              if m["from"] != LEAD)},
             detail={"modelCalls": len(w.model.calls), "said": said(w, LEAD)}, shot=True)
     w.wait("the result is drawn with its task map", lambda: ui.find("article", f"Result from {LEAD}", exact=False)
-           and ui.find("button", "Hand-off complete", exact=False))
+           and ui.find("button", "Hand-off done", exact=False))
     frame = ui.evaluate(RESULT_FRAME)
     w.check("the result is a raised card under the coordinator's name, and the brief before it is folded below it in weight",
             frame["name"] == LEAD and frame["raised"] and frame["text"] == CAR_RESULT
@@ -3777,7 +3805,8 @@ def scenario_firstgroup(w: World) -> None:
     w.check("the hand-off settles into a record right above the result that says both answered",
             "2 of 2 answered" in frame["record"] and frame["recordAbove"],
             observed={"record": frame["record"], "above": frame["recordAbove"]})
-    ui.click("button", "Hand-off complete", exact=False)
+    ui.viewport(*NARROW)
+    ui.click("button", "Hand-off done", exact=False)
     w.wait("the record opens onto both answers", lambda: ANALYST_SAYS in card_text(w))
     w.check("the record opens onto both answers",
             RESEARCHER_SAYS in card_text(w) and ANALYST_SAYS in card_text(w),
@@ -3789,6 +3818,7 @@ def scenario_firstgroup(w: World) -> None:
            lambda: ui.find("article", f"Result from {LEAD}", exact=False))
     ui.press(next(button for button in ui.within("region", "Task map", "button") if label(button) == MARKET))
     w.wait("the colleague thread is open again", lambda: ui.find("log", f"Conversation with {MARKET}"))
+    ui.viewport(*look.FRAME)
     ui.click("button", "For you")
     w.wait("Earlier shows the already opened result",
            lambda: ui.evaluate("document.querySelector('.for-you .finished-line[title^=\"Lease,\"]') !== null"))
@@ -4357,7 +4387,7 @@ RESULT_FRAME = """(() => {
   const style = getComputedStyle(card);
   const rows = [...document.querySelectorAll('[role=log] > div[data-message]')];
   const at = rows.findIndex((row) => row.contains(result));
-  const record = rows[at].querySelector('.task-map__summary');
+  const record = rows[at].querySelector('.handoff-marker, .task-map__summary');
   const filler = rows.slice(0, at).map((row) => row.querySelector('.msg:not([data-operator])')).filter(Boolean).at(-1);
   const brief = document.querySelector('.msg[data-operator] .msg__bubble');
   return {
@@ -4367,7 +4397,7 @@ RESULT_FRAME = """(() => {
     fillerRaised: filler ? getComputedStyle(filler).boxShadow !== 'none' : null,
     resultHeight: card.getBoundingClientRect().height,
     briefHeight: brief.getBoundingClientRect().height,
-    record: record ? record.innerText : null,
+    record: record ? record.getAttribute('aria-label') || record.innerText : null,
     recordAbove: !!record && !!(record.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING),
   };
 })()"""

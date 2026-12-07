@@ -643,6 +643,8 @@ const INBOX: &str = "/home/user/inbox";
 
 const PLACE_CHUNK: usize = 192 * 1024;
 
+const DOCUMENT_DIFF_CHARS: usize = crate::workspace::MAX_MEMORY;
+
 const UNSENT_FILE: &str = "The recipient did not get it, so do not tell them it is on the way.";
 const UNSENT_FILE_NO_COMPUTER: &str =
     "The recipient did not get it, so do not tell them it is on the way, and there is nothing \
@@ -1798,6 +1800,26 @@ impl Runtime {
             return Ok(Some(file.clone()));
         }
         self.inner.store.agent_file(agent, name).map_err(|err| err.to_string())
+    }
+
+    fn document_before(
+        &self,
+        agent: AgentId,
+        name: &str,
+        content: &str,
+        made: &[Attachment],
+    ) -> Option<String> {
+        if content.chars().count() > DOCUMENT_DIFF_CHARS {
+            return None;
+        }
+        match self.saved_file(agent, name.trim(), made) {
+            Ok(None) => Some(String::new()),
+            Ok(Some(file)) => match self.inner.files.read_text(&file.digest, DOCUMENT_DIFF_CHARS) {
+                Ok((text, false)) => Some(text),
+                _ => None,
+            },
+            Err(_) => None,
+        }
     }
 
     async fn read_file(
@@ -4749,6 +4771,7 @@ impl Runtime {
             }
 
             ToolInvocation::WriteDocument { name, content } => {
+                let before = self.document_before(card.id, &name, &content, attached);
                 let (rendered, outcome) = match self.inner.files.put(&name, content.as_bytes()) {
                     Ok(file) => {
                         let already = attached.iter().any(|held| held.digest == file.digest);
@@ -4773,7 +4796,13 @@ impl Runtime {
                         ToolOutcome::Failed { error: err.to_string() },
                     ),
                 };
-                (rendered, Part::tool_call(tools::WRITE_DOCUMENT, arguments, outcome))
+                let part = match before {
+                    Some(before) if matches!(outcome, ToolOutcome::Ok { .. }) => {
+                        Part::tool_call_replacing(tools::WRITE_DOCUMENT, arguments, outcome, before)
+                    }
+                    _ => Part::tool_call(tools::WRITE_DOCUMENT, arguments, outcome),
+                };
+                (rendered, part)
             }
 
             ToolInvocation::AttachFile { files } => {

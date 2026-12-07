@@ -81,6 +81,7 @@ beforeEach(() => {
     activeRun: {},
     streams: {},
     trail: {},
+    messages: {},
     pending: [],
     stuck: [],
     link: "up",
@@ -164,6 +165,71 @@ describe("the Collaboration pane", () => {
     expect(useStore.getState().artifactsOpen).toEqual({ id: "a1" });
   });
 
+  it("keeps the changes a finished turn recorded once the live trail is gone", async () => {
+    const activity = (
+      createdAt: number,
+      who: typeof dara | typeof pip,
+      part: ToolCallPart,
+    ): Envelope => ({
+      ...message(createdAt, who, { kind: "system" }, ""),
+      id: `activity:${createdAt}`,
+      channelId: who.id,
+      trust: "system",
+      intent: "courtesy",
+      expectsReply: false,
+      parts: [part],
+    });
+    const memory = activity(40_000, pip, {
+      type: "toolCall",
+      name: "update_memory",
+      arguments: { content: "Warm-up runs off the request path." },
+      outcome: { status: "ok", summary: "Memory saved." },
+      replaced: "Warm-up runs on the first request.",
+    });
+    const document = activity(50_000, dara, {
+      type: "toolCall",
+      name: "write_document",
+      arguments: { name: "cold-start.md", content: "# Cold start\nPhone first paint 1.1s" },
+      outcome: { status: "ok", summary: "wrote cold-start.md (40 B)" },
+      replaced: "",
+    });
+    const settled = taskMaps("dara", [...run, memory], [], new Set());
+    useCollab.setState({ channel: "dara", maps: settled });
+    useStore.setState({ trail: {}, messages: { dara: [...run, document] } });
+    render(<CollabPane channel="dara" wide />);
+    await act(async () => {});
+    const pane = screen.getByRole("complementary", { name: "Collaboration" });
+    expect(within(pane).queryByText("No file changes yet.")).toBeNull();
+    expect(within(pane).getByText("2 files")).toBeTruthy();
+    expect(
+      [...pane.querySelectorAll(".collab__change summary")].map((one) => one.textContent),
+    ).toEqual(["Wrote cold-start.md+2-0", "Updated its memory+1-1"]);
+  });
+
+  it("shows the same change once while the turn that made it is ending", async () => {
+    const done: ToolCallPart = {
+      type: "toolCall",
+      name: "update_memory",
+      arguments: { content: "new" },
+      outcome: { status: "ok", summary: "Memory saved." },
+      replaced: "old",
+    };
+    const recorded: Envelope = {
+      ...message(45_000, dara, { kind: "system" }, ""),
+      id: "activity:45000",
+      parts: [done],
+    };
+    useStore.setState({
+      trail: {
+        dara: [{ callId: "c1", name: "update_memory", arguments: {}, done, startedAt: 44_500 }],
+      },
+      messages: { dara: [...run, recorded] },
+    });
+    render(<CollabPane channel="dara" wide />);
+    await act(async () => {});
+    expect(document.querySelectorAll(".collab__change")).toHaveLength(1);
+  });
+
   it("says so quietly when a conversation has no hand-offs, and lists only its own agent", async () => {
     useCollab.setState({ channel: "wren", maps: [] });
     render(<CollabPane channel="wren" wide />);
@@ -198,33 +264,41 @@ describe("the Collaboration pane", () => {
 });
 
 describe("the hand-off marker in the conversation", () => {
-  it("is one line naming who handed to whom and how long it took, and opens the pane", () => {
+  it("is one quiet line naming who handed to whom, how long it took and what came back, and opens the pane", () => {
     const map = maps[0];
     if (!map) throw new Error("no map");
     const onCollab = vi.fn();
+    const onToggle = vi.fn();
     render(
       <TaskMapCard
         map={map}
         lookups={lookups}
         delivered
         open={false}
-        onToggle={vi.fn()}
+        onToggle={onToggle}
         onCollab={onCollab}
       />,
     );
-    const marker = screen.getByRole("button", { name: "Dara → Pip · 43s" });
+    const marker = screen.getByRole("button", {
+      name: "Hand-off done, 1 of 1 answered: Dara → Pip · 43s. Warm-up blocked the health route.",
+    });
+    expect(marker.textContent).toBe("Dara → Pip · 43s · Warm-up blocked the health route.");
     expect(marker.title).toBe("Show in Collaboration");
     fireEvent.click(marker);
     expect(onCollab).toHaveBeenCalledOnce();
-    expect(screen.getByRole("button", { name: /Hand-off complete/ }).textContent).toContain(
-      "1 of 1 answered",
-    );
+    expect(onToggle).not.toHaveBeenCalled();
+    const card = screen.getByRole("region", { name: "Task map" });
+    expect(within(card).getAllByRole("button")).toEqual([marker]);
+    expect(card.textContent).not.toContain("Hand-off complete");
+    expect(card.textContent).not.toContain("answered");
+    expect(card.textContent).not.toContain("Show map");
+    expect(card.textContent).not.toContain("Why does /health hang");
   });
 
-  it("is not drawn while the hand-off is still running, nor where nothing can open the pane", () => {
+  it("is not drawn while the hand-off is still running", () => {
     const [live] = taskMaps("dara", run.slice(0, 2), [], new Set(["run"]));
-    if (!live || !maps[0]) throw new Error("no map");
-    const { unmount } = render(
+    if (!live) throw new Error("no map");
+    render(
       <TaskMapCard
         map={live}
         lookups={lookups}
@@ -234,10 +308,56 @@ describe("the hand-off marker in the conversation", () => {
       />,
     );
     expect(document.querySelector(".handoff-marker")).toBeNull();
-    unmount();
-    render(
-      <TaskMapCard map={maps[0]} lookups={lookups} delivered open={false} onToggle={vi.fn()} />,
+    expect(screen.getByRole("button", { name: /Task map/ })).toBeTruthy();
+  });
+
+  it("unfolds the map in place where the pane cannot open", () => {
+    const map = maps[0];
+    if (!map) throw new Error("no map");
+    const onToggle = vi.fn();
+    const { rerender } = render(
+      <TaskMapCard map={map} lookups={lookups} delivered open={false} onToggle={onToggle} />,
     );
-    expect(document.querySelector(".handoff-marker")).toBeNull();
+    const marker = screen.getByRole("button", { name: /^Hand-off done/ });
+    expect(marker.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(marker);
+    expect(onToggle).toHaveBeenCalledOnce();
+    rerender(<TaskMapCard map={map} lookups={lookups} delivered open onToggle={onToggle} />);
+    expect(marker.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "Open Pip’s message" })).toBeTruthy();
+  });
+
+  it("says a hand-off failed on the line itself", () => {
+    const [failed] = taskMaps(
+      "dara",
+      [
+        ...run.slice(0, 2),
+        {
+          ...message(5_000, { kind: "system" }, pip, "Pip could not reply: the provider is down."),
+          cause: "run:2000",
+          parts: [
+            {
+              type: "notice",
+              kind: "upstreamError",
+              text: "Pip could not reply: the provider is down.",
+            },
+          ],
+        },
+      ],
+      [],
+      new Set(),
+    );
+    if (!failed) throw new Error("no map");
+    render(
+      <TaskMapCard
+        map={failed}
+        lookups={lookups}
+        open={false}
+        onToggle={vi.fn()}
+        onCollab={vi.fn()}
+      />,
+    );
+    const marker = screen.getByRole("button", { name: /^Hand-off failed, 0 of 1 answered/ });
+    expect(marker.querySelector(".handoff-marker__state")?.textContent).toBe(" · Failed");
   });
 });

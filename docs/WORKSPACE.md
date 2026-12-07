@@ -85,8 +85,13 @@ when it already has it, so Escape then 1 answers. Only a question the open
 conversation does not draw opens the Questions tray. A colleague's own hand-off is
 a named link. A colleague's recorded reply opens as a message and stays
 open if the task finishes while it is being read. The finished map folds immediately
-above that result. When no result was delivered, it says the hand-off ended
-instead. A map that could not refresh keeps its last recorded view and
+above that result into one quiet line: who handed to whom, how long it took, and
+a one-line gist of the newest reply, with the status and count in its accessible
+name. Where the Collaboration pane fits, the line opens the pane; where it does
+not, the line unfolds the map in place. When no result was delivered, the line
+says the hand-off ended or failed instead. The pane's Changes come from the
+tool calls each turn recorded, a memory rewrite or a document written with what
+it replaced, so they stay after the turn ends and after a reload. A map that could not refresh keeps its last recorded view and
 offers a retry rather than calling a progress note the result. A task too
 large to draw still keeps the host's recorded result in the transcript.
 
