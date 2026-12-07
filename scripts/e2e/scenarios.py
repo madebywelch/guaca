@@ -1505,7 +1505,7 @@ COLLAB_RAIL = """(() => {
     words: [...rail.querySelectorAll('.collab__word')].map(word => word.innerText),
     people: [...rail.querySelectorAll('.collab__person .collab__role')].map(role => role.innerText),
     hostParts: rail.querySelectorAll('.host-dot, .host-pill, .host-pop, .statusbar__host').length,
-    changes: [...rail.querySelectorAll('.collab__change summary')].map(change => change.innerText),
+    changes: [...rail.querySelectorAll('.collab__change summary')].map(change => change.textContent),
   };
 })()"""
 
@@ -1689,6 +1689,8 @@ def scenario_handoff(w: World) -> None:
     ui.click("button", "Hand-off done", exact=False)
     w.wait("the opened hand-off folds again", lambda: not card_text(w))
     ui.viewport(*look.FRAME)
+    w.wait("the Collaboration pane is back beside the conversation at full width",
+           lambda: ui.evaluate(COLLAB_RAIL))
 
     rail = ui.evaluate(COLLAB_RAIL)
     w.check("the Collaboration pane chains the hand-off to both colleagues and names who took part",
@@ -1771,11 +1773,11 @@ def scenario_handoff(w: World) -> None:
     ui.evaluate("window.restoreTaskReads()")
     ui.click("button", "Retry task map")
     w.wait("the map records that the hand-off ended without a result", lambda: ui.evaluate(
-        "[...document.querySelectorAll('.task-map__summary')].some(el => "
-        "el.innerText.includes('Hand-off failed') && el.innerText.includes('unavailable figures'))"))
-    if not ui.evaluate("[...document.querySelectorAll('.task-map')].some(map => map.querySelector('.task-map__summary')"
-                       "?.getAttribute('aria-expanded') === 'true')"):
-        ui.click("button", "Hand-off failed", exact=False)
+        "[...document.querySelectorAll('.handoff-marker[data-state=\"Failed\"]')].some(el => "
+        "el.getAttribute('aria-label').startsWith('Hand-off failed, 0 of 1 answered: ') "
+        "&& el.innerText.includes('Analyst · ') && el.innerText.includes(' · Failed'))"))
+    ui.viewport(*NARROW)
+    ui.click("button", "Hand-off failed", exact=False)
     branch = w.wait("the failed colleague's branch is drawn", lambda: ui.evaluate(
         "(() => { const node = document.querySelector('.task-map__node[data-failed]');"
         " return node && {status: node.querySelector('.task-map__branch-head > span')?.innerText,"
@@ -1788,6 +1790,7 @@ def scenario_handoff(w: World) -> None:
             failed[-1]["status"] == "failed" and not ui.evaluate(
                 "[...document.querySelectorAll('.msg--result')].some(el => "
                 "el.innerText.includes('I asked Analyst to check.'))"), observed=failed[-1]["status"])
+    ui.viewport(*look.FRAME)
     no_unscripted(w)
 
 
@@ -5477,13 +5480,15 @@ SCENARIOS: dict[str, Scenario] = {
         "a turn scrolled under the tabs fades out instead of being cut by them",
         "the hand-off keeps to the six type roles, the control family and the radii in light and dark",
         "an agent opened mid-turn shows its status line without scrolling",
-        "after the reply the hand-off folds to one line that says both answered",
+        "after the reply the hand-off folds to one quiet line that says both answered and what came back",
         "the Collaboration pane chains the hand-off to both colleagues and names who took part",
         "the Collaboration pane holds no host information",
+        "the memory a colleague rewrote is still in Changes after every turn has ended",
+        "the rewritten memory is still in Changes after a reload",
         "the one-line hand-off marker opens the Collaboration pane and puts the focus in it",
         "the host pill opens a popover above it, in the sidebar, with the host's health, version and Switch host",
         "a colleague's open message stays readable after the pinned task settles",
-        "the folded line opens onto both answers",
+        "where the pane cannot open, the line unfolds onto both answers",
         "opening a colleague's message shows their recorded words",
         "a hand-off cut short by Stop folds and says who answered, instead of ticking on",
         "a colleague whose model call failed is marked failed on the map, in plain words, with Try again",
