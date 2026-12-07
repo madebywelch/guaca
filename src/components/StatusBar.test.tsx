@@ -227,6 +227,11 @@ describe("StatusBar", () => {
     );
     fireEvent.click(button);
     await waitFor(() => expect(onMessage).toHaveBeenCalledWith("a1", "Give me the morning brief."));
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Calendar" }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Calendar" }));
     expect(onOpen).toHaveBeenCalledWith({ kind: "calendar" });
     expect(screen.getByRole("button", { name: "Calendar" }).title).toBe("Opens the calendar");

@@ -1078,6 +1078,11 @@ describe("a host started with a key", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Claude subscription/ }));
     await screen.findByText(/Configured by host environment: the claude program uses/);
     expect(screen.queryByRole("button", { name: "Sign in with Claude" })).toBeNull();
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Test and continue" }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
     submit();
     await waitFor(() => expect(onConnected).toHaveBeenCalled());
     expect(mocks.updateSettings).toHaveBeenCalledWith({ provider: "claude" });

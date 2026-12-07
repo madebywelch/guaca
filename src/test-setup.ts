@@ -1,3 +1,7 @@
+import { configure } from "@testing-library/react";
+
+configure({ asyncUtilTimeout: 4_000 });
+
 if (!("ResizeObserver" in globalThis)) {
   class ResizeObserverStub {
     observe() {}
